@@ -4,8 +4,14 @@
 
 A cartoony isometric village that shows your Claude Code sessions live:
 
+![Clawd Village in demo mode: Clawds at their project houses with thought bubbles, helpers in job outfits, the You villager, and the 5-hour and weekly limit bars](docs/screenshot.png)
+
+*Demo mode (`?demo`) with made-up projects.*
+
 - Each **session** is a Clawd standing at its project's house, with a thought bubble saying what it's doing ("Editing server.js", "Running npm test").
-- Each **subagent** is a smaller Clawd with a job accessory: `reviewer` has a magnifying glass, `Explore` a lantern, `general-purpose` a hard hat, `Plan` a scroll and `web-fetch` an antenna. Other types get a coloured cap.
+- Each **subagent** is a smaller Clawd dressed for its job: `reviewer` is a detective (fedora, magnifying glass), `Explore` an explorer (sun helmet, lantern), `general-purpose` a builder (hi-vis vest, hard hat), `Plan` an architect (suit, glasses, blueprint), `web-fetch` a courier (postal cap, satchel) and `claude-code-guide` a tour guide. Other types wear a uniform in a colour of their own. A legend shows the outfits on screen.
+- **You** are the villager in the red cap, standing beside the session you last typed into. You walk over when you switch projects and rest on the Town Hall bench when you've been away for 20 minutes. A red dotted trail leads to any session waiting for you, and **Find me** jumps to you.
+- **Limit bars** at the top show your 5-hour and weekly plan usage, with their reset times.
 - **States:** a hammer while editing, "zzz" when idle, and a red "!" when the session is waiting for you (a question or a plan to approve).
 - **Districts:** Coding, Research and Content, laid out from a Villages-style workspace folder. Sessions anywhere else camp in the Outskirts.
 
