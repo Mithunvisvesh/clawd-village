@@ -319,8 +319,9 @@ export function drawThought(ctx, x, y, text, { alpha = 1, small = false } = {}) 
   ctx.restore();
 }
 
-// "zzz" for idle, a bouncing "!" for waiting.
-export function drawMood(ctx, x, y, state, t, seed = 0) {
+// "zzz" for idle, a bouncing "!" for waiting (it asked you something), or an orange
+// "?" for maybe waiting on a permission prompt (a guess, so it bounces more gently).
+export function drawMood(ctx, x, y, state, t, seed = 0, waitKind = null) {
   if (state === 'idle') {
     ctx.save();
     ctx.font = "800 12px 'Trebuchet MS', sans-serif";
@@ -332,9 +333,10 @@ export function drawMood(ctx, x, y, state, t, seed = 0) {
     }
     ctx.restore();
   } else if (state === 'waiting') {
-    const b = Math.abs(Math.sin(t / 220)) * 6;
+    const guess = waitKind === 'approval';
+    const b = Math.abs(Math.sin(t / (guess ? 420 : 220))) * 6;
     ctx.save();
-    ctx.fillStyle = '#e23b3b';
+    ctx.fillStyle = guess ? '#f08a1c' : '#e23b3b';
     ctx.strokeStyle = '#fff';
     ctx.lineWidth = 2.5;
     ctx.beginPath();
@@ -345,7 +347,7 @@ export function drawMood(ctx, x, y, state, t, seed = 0) {
     ctx.font = "900 14px 'Trebuchet MS', sans-serif";
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('!', x, y - 15 - b);
+    ctx.fillText(guess ? '?' : '!', x, y - 15 - b);
     ctx.restore();
   }
 }

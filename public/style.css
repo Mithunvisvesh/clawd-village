@@ -158,6 +158,7 @@ body {
 .card .state { font-weight: 800; text-transform: capitalize; }
 .card .state--working { color: #2e8b2e; }
 .card .state--waiting { color: #d93b3b; }
+.card .state--approval { color: #c96a00; font-weight: 700; text-transform: none; }
 .card .state--idle { color: #7a6a58; }
 .card ol { margin: 6px 0; padding-left: 20px; }
 .card .close {

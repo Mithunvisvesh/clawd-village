@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Scanner, applyRecord, stateOf } from '../lib/scan.js';
+import { Scanner, applyRecord, stateOf, classify, approvalAfterMs } from '../lib/scan.js';
 
 const T0 = Date.parse('2026-12-17T10:00:00Z');
 const iso = (ms) => new Date(T0 + ms).toISOString();
@@ -145,4 +145,88 @@ test('applyRecord ignores junk', () => {
   applyRecord(t, null);
   applyRecord(t, { type: 'assistant' });
   assert.equal(t.actions.length, 0);
+});
+
+const newT = () => ({ lastTs: 0, lastPromptTs: 0, lastKind: null, stopReason: null, mode: null, pending: new Map(), actions: [] });
+
+test('approval thresholds depend on the tool and the permission mode', () => {
+  assert.equal(approvalAfterMs('Edit', 'default'), 30_000);
+  assert.equal(approvalAfterMs('Bash', 'default'), 90_000);
+  assert.equal(approvalAfterMs('mcp__x__y', 'plan'), 90_000);
+  assert.equal(approvalAfterMs('Edit', 'acceptEdits'), null);
+  assert.equal(approvalAfterMs('Bash', 'acceptEdits'), 90_000);
+  assert.equal(approvalAfterMs('Edit', 'auto'), 60_000);
+  assert.equal(approvalAfterMs('Bash', 'auto'), null);
+  assert.equal(approvalAfterMs('Edit', null), 60_000);
+  assert.equal(approvalAfterMs('Bash', null), null);
+  assert.equal(approvalAfterMs('Bash', 'bypassPermissions'), null);
+  assert.equal(approvalAfterMs('Agent', 'default'), null);
+  assert.equal(approvalAfterMs('AskUserQuestion', 'default'), null);
+});
+
+test('a quiet pending Edit in default mode becomes "maybe needs your OK"; its result clears it', () => {
+  const t = newT();
+  applyRecord(t, { ...rec('user', 'fix it', 0), permissionMode: 'default' });
+  applyRecord(t, rec('assistant', [{ type: 'tool_use', id: 'e1', name: 'Edit', input: { file_path: 'a.js' } }], 1000));
+  assert.equal(t.mode, 'default');
+  assert.equal(classify(t, T0 + 20_000).state, 'working');
+  assert.deepEqual(classify(t, T0 + 40_000), { state: 'waiting', waitKind: 'approval', tool: 'Edit' });
+  applyRecord(t, rec('user', [{ type: 'tool_result', tool_use_id: 'e1', content: 'ok' }], 45_000));
+  assert.equal(classify(t, T0 + 46_000).state, 'working');
+});
+
+test('a long command in auto mode never counts as waiting for approval; a question still does', () => {
+  const t = newT();
+  applyRecord(t, { ...rec('user', 'build', 0), permissionMode: 'auto' });
+  applyRecord(t, rec('assistant', [{ type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'npm run build' } }], 1000));
+  assert.equal(classify(t, T0 + 5 * 60_000).state, 'working');
+  applyRecord(t, rec('assistant', [{ type: 'tool_use', id: 'q1', name: 'AskUserQuestion', input: {} }], 6 * 60_000));
+  assert.deepEqual(classify(t, T0 + 6 * 60_000 + 1000), { state: 'waiting', waitKind: 'question' });
+});
+
+test('the scanner reports approval waits for sessions and for helpers (which inherit the mode)', () => {
+  const { dir, proj } = setup();
+  write(path.join(proj, 'sess1.jsonl'), [
+    { ...rec('user', 'go', 0), permissionMode: 'default' },
+    rec('assistant', [{ type: 'tool_use', id: 'a1', name: 'Agent', input: { subagent_type: 'reviewer', description: 'review' } }], 1000),
+  ]);
+  write(path.join(proj, 'sess1', 'subagents', 'agent-x1.jsonl'), [
+    rec('user', 'review the diff', 1500),
+    rec('assistant', [{ type: 'tool_use', id: 'w1', name: 'Write', input: { file_path: 'notes.md' } }], 2000),
+  ]);
+  fs.writeFileSync(path.join(proj, 'sess1', 'subagents', 'agent-x1.meta.json'), JSON.stringify({ agentType: 'reviewer', finished: false }));
+  const s = new Scanner({ projectsDir: dir, now: () => T0 + 60_000 });
+  const [one] = s.tick();
+  // Its own Agent call is never a prompt, but the helper's prompt shows in this session.
+  assert.equal(one.state, 'waiting');
+  assert.equal(one.waitKind, 'approval');
+  assert.equal(one.waitTool, 'reviewer: Write');
+  assert.equal(one.subagents[0].state, 'waiting');
+  assert.equal(one.subagents[0].waitKind, 'approval');
+  assert.equal(one.subagents[0].waitTool, 'Write');
+  assert.equal(one.subagents[0].bubble, 'Needs your OK?');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('the approval guess stops after 10 minutes, so a killed session goes idle', () => {
+  const t = newT();
+  applyRecord(t, { ...rec('user', 'go', 0), permissionMode: 'default' });
+  applyRecord(t, rec('assistant', [{ type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'make' } }], 1000));
+  assert.equal(classify(t, T0 + 60_000).state, 'working');
+  assert.equal(classify(t, T0 + 2 * 60_000).waitKind, 'approval');
+  assert.equal(classify(t, T0 + 11 * 60_000).state, 'idle');
+});
+
+test('parallel calls: a result for one restarts the clock; the quickest pending tool sets the limit', () => {
+  const t = newT();
+  applyRecord(t, { ...rec('user', 'go', 0), permissionMode: 'acceptEdits' });
+  applyRecord(t, rec('assistant', [
+    { type: 'tool_use', id: 'r1', name: 'Read', input: { file_path: 'a' } },
+    { type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'make' } },
+    { type: 'tool_use', id: 'e1', name: 'Edit', input: { file_path: 'b' } },
+  ], 1000));
+  assert.equal(classify(t, T0 + 35_000).tool, 'Read'); // Edit is auto-approved in acceptEdits
+  applyRecord(t, rec('user', [{ type: 'tool_result', tool_use_id: 'r1', content: 'x' }], 36_000));
+  assert.equal(classify(t, T0 + 60_000).state, 'working'); // only Bash (90 s) and Edit (never) left, clock restarted
+  assert.deepEqual(classify(t, T0 + 130_000), { state: 'waiting', waitKind: 'approval', tool: 'Bash' });
 });

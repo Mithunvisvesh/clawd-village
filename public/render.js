@@ -153,7 +153,7 @@ export function drawScene(ctx, cam, map, agents, activePlots, counts, selectedId
     const head = a.y - clawdSize(px).h - 4;
     const focus = a.id === selectedId || a.id === hoverId;
     scaled(a, () => {
-      drawMood(ctx, a.x, head, a.data.state, t, a.seed);
+      drawMood(ctx, a.x, head, a.data.state, t, a.seed, a.data.waitKind);
       const show = a.kind === 'main' || speaking.has(a.id) || focus;
       if (show && a.data.state !== 'idle' && a.data.bubble && a.alpha > 0.3) {
         drawThought(ctx, a.x, head - (a.data.state === 'waiting' ? 22 : 0) - (a.kind === 'sub' ? 4 : 0),

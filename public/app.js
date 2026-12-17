@@ -236,12 +236,18 @@ function demoSessions(buildings) {
       sub('d3', 'general-purpose', 'Running npm test'), sub('d4', 'Plan', 'Thinking…'),
       sub('d5', 'web-fetch', 'Browsing the web'), sub('d6', 'my-custom-agent', 'Using github'),
     ]),
-    // Starts waiting every 40 s, so the waiting alert can be tried in demo mode.
-    Math.floor(now / 20_000) % 2 === 0
-      ? mk('demo2', pick('research', 1), 'waiting', 'Asking you something', 'Demo: paper review')
-      : mk('demo2', pick('research', 1), 'working', 'Reading draft.tex', 'Demo: paper review'),
+    // Every 20 s: asks you something, works, maybe stuck on a permission prompt, works.
+    // So the waiting alert and both marks can be tried in demo mode.
+    demo2(pick('research', 1), Math.floor(now / 20_000) % 4, mk),
     mk('demo3', pick('content', 0), 'idle', 'Writing a reply', 'Demo: drafts'),
   ];
+}
+
+function demo2(place, phase, mk) {
+  const title = 'Demo: paper review';
+  if (phase === 0) return { ...mk('demo2', place, 'waiting', 'Asking you something', title), waitKind: 'question' };
+  if (phase === 2) return { ...mk('demo2', place, 'waiting', 'Needs your OK?', title), waitKind: 'approval', waitTool: 'Edit' };
+  return mk('demo2', place, 'working', 'Reading draft.tex', title);
 }
 
 function demoSpend(buildings, nowSec) {
@@ -433,6 +439,16 @@ document.getElementById('btnFindMe').addEventListener('click', () => {
   renderCard();
 });
 
+// "waiting" says why: a question for you, or maybe a permission prompt (a guess).
+function stateHtml(d) {
+  if (d.state === 'waiting' && d.waitKind === 'approval') {
+    return `<span class="state state--approval">maybe waiting for your OK</span>${d.waitTool ? ` on <b>${esc(d.waitTool)}</b>` : ''}
+      <br><span class="muted">It has been quiet mid-step for longer than this tool usually takes. Permission prompts aren't written to transcripts, so this is a guess: it might just be slow.</span>`;
+  }
+  if (d.state === 'waiting' && d.waitKind === 'question') return '<span class="state state--waiting">waiting: it asked you something</span>';
+  return `<span class="state state--${esc(d.state)}">${esc(d.state)}</span>`;
+}
+
 function youCardHtml() {
   const s = you.session;
   const waiting = latest.sessions.filter((x) => x.state === 'waiting' && x.id !== you.sessionId);
@@ -443,7 +459,7 @@ function youCardHtml() {
     html += '<p class="muted">Resting on the Town Hall bench: you haven\'t typed in any session for 20 minutes.</p>';
   }
   if (waiting.length) {
-    html += `<div><b>Waiting for you</b> (red trails)</div><ul>${waiting.map((w) => `<li>${esc(w.title || 'a session')} <span class="muted">· ${esc(w.place.building)}</span></li>`).join('')}</ul>`;
+    html += `<div><b>Waiting for you</b> (red trails)</div><ul>${waiting.map((w) => `<li>${esc(w.title || 'a session')} <span class="muted">· ${esc(w.place.building)}${w.waitKind === 'approval' ? ' · maybe a permission prompt' : ''}</span></li>`).join('')}</ul>`;
   }
   html += '<p class="muted">Follows the session you last typed into. It can\'t see which window you\'re looking at, and cloud sessions aren\'t on this PC.</p>';
   return html;
@@ -537,7 +553,7 @@ function renderCard() {
   const actions = (d.actions || []).slice().reverse().map((x) => `<li>${esc(x)}</li>`).join('') || '<li class="muted">nothing yet</li>';
   let html = '<button class="close" id="cardClose" title="Close">×</button>';
   if (a.kind === 'main') {
-    const subs = (d.subagents || []).map((s) => `<li><b>${esc(s.type)}</b>: ${esc(s.bubble)}</li>`).join('');
+    const subs = (d.subagents || []).map((s) => `<li><b>${esc(s.type)}</b>: ${esc(s.bubble)}${s.waitKind === 'approval' ? ` <span class="state--approval">(${esc(s.waitTool)})</span>` : ''}</li>`).join('');
     const share = spendShares('five').get(d.place.id);
     const weekShare = spendShares('week').get(d.place.id);
     const pct = (x) => `<b>${Math.round(x * 100)}%</b>`;
@@ -545,7 +561,7 @@ function renderCard() {
     html += `<h3>${esc(d.title || 'Untitled session')}</h3>
       <div class="muted">${esc(d.place.building)} · ${esc(d.place.district)}</div>
       ${parts.length ? `<p>This project's Claude Code use: ${parts.join(', ')} <span class="muted">(click a limit bar for all)</span></p>` : ''}
-      <p>State: <span class="state state--${esc(d.state)}">${esc(d.state)}</span></p>
+      <p>State: ${stateHtml(d)}</p>
       <div><b>Recent actions</b> (newest first)</div><ol>${actions}</ol>
       ${subs ? `<div><b>Helpers</b></div><ul>${subs}</ul>` : ''}
       <div class="muted">${esc(d.cwd)}</div>`;
@@ -553,7 +569,7 @@ function renderCard() {
     html += `<h3>${esc(d.type)} helper</h3>
       <div class="muted">for ${esc(d.parentTitle || 'a session')} · ${esc(d.project)}</div>
       ${d.description ? `<p>${esc(d.description)}</p>` : ''}
-      <p>State: <span class="state state--${esc(d.state)}">${esc(d.state)}</span></p>
+      <p>State: ${stateHtml(d)}</p>
       <div><b>Recent actions</b> (newest first)</div><ol>${actions}</ol>`;
   }
   card.innerHTML = html;
