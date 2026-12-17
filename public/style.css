@@ -169,6 +169,17 @@ body {
   color: #b9792a;
 }
 
+/* 5h bar opens "Where your 5 hours went". */
+.limit--clickable { cursor: pointer; }
+.limit--clickable:hover, .limit--clickable:focus-visible { outline: 2px solid #b9792a; outline-offset: 1px; }
+.spend { list-style: none; padding: 0; margin: 8px 0; }
+.spend__row { display: grid; grid-template-columns: minmax(0, 1fr) 70px 38px; gap: 8px; align-items: center; padding: 3px 0; }
+.spend__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+.spend__bar { height: 9px; border-radius: 5px; background: #eadbb8; overflow: hidden; }
+.spend__bar i { display: block; height: 100%; background: linear-gradient(90deg, #f0a820, #d9534f); border-radius: 5px; }
+.spend__pct { text-align: right; }
+.spend__note { font-size: 11px; line-height: 1.35; }
+
 /* Bell: grey when off, gold when on. */
 .btn--alert {
   border-color: #7a6a55;

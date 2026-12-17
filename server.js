@@ -11,6 +11,7 @@ import { Scanner } from './lib/scan.js';
 import { placeFor, listVillageBuildings } from './lib/places.js';
 import { readUsageFile, normalizeUsage } from './lib/usage.js';
 import { UsagePoller, mergeUsage } from './lib/usage-api.js';
+import { SpendTracker, windowFor, summarize } from './lib/spend.js';
 
 const PORT = Number(process.env.CLAWD_VILLAGE_PORT || 4321);
 const HOST = '127.0.0.1';
@@ -31,6 +32,9 @@ const TYPES = {
 const scanner = new Scanner({ projectsDir: PROJECTS_DIR });
 const USE_API = process.env.CLAWD_VILLAGE_USAGE_API !== '0';
 const poller = USE_API ? new UsagePoller({ claudeDir: CLAUDE_DIR }) : null;
+const spendTracker = new SpendTracker({ projectsDir: PROJECTS_DIR });
+let spend = null;
+let spendAt = 0;
 let buildings = [];
 let buildingsAt = 0;
 let snapshot = { buildings: [], sessions: [] };
@@ -46,7 +50,18 @@ function refresh() {
   const sessions = scanner.tick().map((s) => ({ ...s, place: placeFor(s.cwd, VILLAGES_ROOT) }));
   const byId = new Map(buildings.map((b) => [b.id, b]));
   for (const s of sessions) if (!byId.has(s.place.id)) byId.set(s.place.id, s.place);
-  const next = { buildings: [...byId.values()], sessions, usage: normalizeUsage(mergeUsage(poller?.latest, readUsageFile(CLAUDE_DIR))) };
+  const usage = normalizeUsage(mergeUsage(poller?.latest, readUsageFile(CLAUDE_DIR)));
+  if (now - spendAt > 15_000) { // heavier than the live scan, so less often
+    spendAt = now;
+    try {
+      spendTracker.scan(now);
+      const win = windowFor(usage, now);
+      spend = { from: win.from, mode: win.mode, ...summarize(spendTracker.totals(win.from, win.to), (cwd) => placeFor(cwd, VILLAGES_ROOT)) };
+    } catch (err) {
+      console.error('spend scan failed:', err.message);
+    }
+  }
+  const next = { buildings: [...byId.values()], sessions, usage, spend };
   const json = JSON.stringify(next);
   if (json !== snapshotJson) {
     snapshot = next;

@@ -86,10 +86,12 @@ export function drawScene(ctx, cam, map, agents, activePlots, counts, selectedId
     const active = activePlots.has(plot.id);
     if (plot.kind === 'tent') objs.push({ y: p.y, draw: () => drawTent(ctx, p.x, p.y, { roof: d.roof, active, t }) });
     else objs.push({ y: p.y, draw: () => drawHouse(ctx, p.x, p.y, { roof: d.roof, wall: d.wall, active, dim: !active, t }) });
-    if (active || cam.zoom >= 1.1) {
-      const name = plot.building.length > 22 ? plot.building.slice(0, 21) + '…' : plot.building;
+    const share = (extra.shares && extra.shares.get(plot.id)) || 0;
+    if (active || cam.zoom >= 1.1 || share >= 0.05) {
+      let name = plot.building.length > 22 ? plot.building.slice(0, 21) + '…' : plot.building;
+      if (share >= 0.01) name += ` · ${Math.round(share * 100)}%`; // its share of your 5h use
       labels.push(() => drawLabel(ctx, p.x, p.y - (plot.kind === 'tent' ? 50 : 72), name,
-        active ? { bg: '#fff7df', border: shade(d.roof, -40), size: 11, bold: true }
+        active || share >= 0.05 ? { bg: '#fff7df', border: shade(d.roof, -40), size: 11, bold: true }
           : { size: 9, bg: 'rgba(255,247,223,0.75)', border: 'rgba(185,121,42,0.6)' }));
     }
   }

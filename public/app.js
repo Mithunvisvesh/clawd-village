@@ -200,6 +200,7 @@ function setLimit(el, name, w, usage, long) {
 
 function updateLimits(usage) {
   setLimit(document.getElementById('lim5h'), '5-hour limit', usage?.five_hour, usage || {}, false);
+  document.getElementById('lim5h').title += ' Click to see which projects used it.';
   setLimit(document.getElementById('limWeek'), 'Weekly limit', usage?.seven_day, usage || {}, true);
 }
 
@@ -242,6 +243,17 @@ function demoSessions(buildings) {
   ];
 }
 
+function demoSpend(buildings, nowSec) {
+  const pick = (district, i) => buildings.filter((b) => b.district === district)[i];
+  const rows = [[pick('coding', 3), 0.48], [pick('research', 1), 0.31], [pick('content', 0), 0.14], [pick('coding', 0), 0.07]];
+  return {
+    from: (nowSec - 3 * 3600) * 1000,
+    mode: 'window',
+    total: 0,
+    projects: rows.filter(([b]) => b).map(([b, share]) => ({ id: b.id, building: b.building, district: b.district, share })),
+  };
+}
+
 function connect() {
   const es = new EventSource('/events');
   if (DEMO) {
@@ -258,6 +270,7 @@ function connect() {
           seven_day: { used_percentage: 87, resets_at: now + 3 * 86400 },
           updated_at: now - 120,
         },
+        spend: state.spend?.projects.length ? state.spend : demoSpend(state.buildings, now),
       });
     };
     // The server only sends when real sessions change, so re-run the demo on a timer.
@@ -341,7 +354,7 @@ function frame(now) {
     .filter((a) => a && !a.leaving)
     .map((a) => ({ x: a.x, y: a.y - 6 }));
   drawScene(ctx, cam, map, list, activePlots, counts, selectedId, hoverId, now,
-    { you, bench: benchSpot(), trails, youFocus: selectedId === 'you' || hoverId === 'you' });
+    { you, bench: benchSpot(), trails, youFocus: selectedId === 'you' || hoverId === 'you', shares: spendShares() });
   requestAnimationFrame(frame);
 }
 
@@ -440,7 +453,63 @@ function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+// ---------- where your 5 hours went ----------
+function spendShares() {
+  return new Map((latest.spend?.projects || []).map((p) => [p.id, p.share]));
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+// Built with DOM calls (not innerHTML) so the bar widths can be set as styles under the CSP.
+function renderSpendCard() {
+  const sp = latest.spend;
+  const close = el('button', 'close', '×');
+  close.id = 'cardClose';
+  close.title = 'Close';
+  const nodes = [close, el('h3', '', 'Where your 5 hours went')];
+  const since = sp ? new Date(sp.from).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+  const fiveH = latest.usage?.five_hour;
+  nodes.push(el('div', 'muted', sp
+    ? `${sp.mode === 'window' ? 'This window, since' : 'Last 5 hours, since'} ${since}${fiveH ? ` · limit ${Math.round(fiveH.used_percentage)}% used` : ''}`
+    : 'Counting… (the first read of your transcripts takes a few seconds)'));
+  if (sp && sp.projects.length) {
+    const list = el('ol', 'spend');
+    for (const p of sp.projects) {
+      const li = el('li', 'spend__row');
+      li.title = `${p.building} (${p.district}): ${Math.round(p.share * 100)}%`;
+      const name = el('span', 'spend__name', p.building);
+      const bar = el('span', 'spend__bar');
+      const fill = el('i');
+      fill.style.width = `${Math.max(2, Math.round(p.share * 100))}%`;
+      bar.append(fill);
+      li.append(name, bar, el('b', 'spend__pct', `${Math.round(p.share * 100)}%`));
+      list.append(li);
+    }
+    nodes.push(list);
+  } else if (sp) {
+    nodes.push(el('p', 'muted', 'No Claude Code replies on this PC in this window yet.'));
+  }
+  nodes.push(el('p', 'muted spend__note',
+    'Estimated from the token counts in this PC\'s Claude Code transcripts, weighted roughly like API prices '
+    + '(cache reads count less, output more; Sonnet and Haiku less than Opus). Shares are of Claude Code use here: '
+    + 'claude.ai chat and cloud sessions also use your limit but aren\'t counted.'));
+  card.replaceChildren(...nodes);
+  card.hidden = false;
+  close.onclick = () => { selectedId = null; renderCard(); };
+}
+
+const lim5h = document.getElementById('lim5h');
+const openSpend = () => { selectedId = selectedId === 'spend' ? null : 'spend'; renderCard(); };
+lim5h.addEventListener('click', openSpend);
+lim5h.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openSpend(); } });
+
 function renderCard() {
+  if (selectedId === 'spend') return renderSpendCard();
   if (selectedId === 'you') {
     card.innerHTML = youCardHtml();
     card.hidden = false;
@@ -454,8 +523,10 @@ function renderCard() {
   let html = '<button class="close" id="cardClose" title="Close">×</button>';
   if (a.kind === 'main') {
     const subs = (d.subagents || []).map((s) => `<li><b>${esc(s.type)}</b>: ${esc(s.bubble)}</li>`).join('');
+    const share = spendShares().get(d.place.id);
     html += `<h3>${esc(d.title || 'Untitled session')}</h3>
       <div class="muted">${esc(d.place.building)} · ${esc(d.place.district)}</div>
+      ${share ? `<p>This project: <b>${Math.round(share * 100)}%</b> of your Claude Code use in the 5-hour window <span class="muted">(click the 5h bar for all)</span></p>` : ''}
       <p>State: <span class="state state--${esc(d.state)}">${esc(d.state)}</span></p>
       <div><b>Recent actions</b> (newest first)</div><ol>${actions}</ol>
       ${subs ? `<div><b>Helpers</b></div><ul>${subs}</ul>` : ''}
