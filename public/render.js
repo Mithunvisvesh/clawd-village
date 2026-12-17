@@ -1,6 +1,6 @@
 // Camera and scene drawing: ground, then depth-sorted objects, then bubbles on top.
 import { toScreen, TOWN_HALL, DISTRICTS } from './layout.js';
-import { drawTile, drawTree, drawHouse, drawTent, drawTownHall, drawLabel, shade, drawHouseLights, drawTentLight } from './art/buildings.js';
+import { drawTile, drawTree, drawHouse, drawTent, drawTownHall, drawLabel, shade, drawHouseLights, drawTentLight, drawBoard } from './art/buildings.js';
 import { worldTints } from './daylight.js';
 import { drawConfetti, drawSkeleton, drawGhost, drawTombstone } from './art/fun.js';
 import { drawClawd, drawThought, drawMood, clawdSize, MAIN_PX, SUB_PX } from './art/clawd.js';
@@ -32,6 +32,12 @@ export function plotScreen(plot) {
 
 export function townHallScreen() {
   return toScreen(TOWN_HALL.gx + 1, TOWN_HALL.gy + 1);
+}
+
+// Where the tombstone stands when a limit runs out: in front of the bench, clear of it.
+export function graveScreen() {
+  const h = townHallScreen();
+  return { x: h.x + 178, y: h.y + 96 };
 }
 
 // Screen-space bounds of the ground, for "Fit".
@@ -112,7 +118,8 @@ export function drawScene(ctx, cam, map, agents, activePlots, counts, selectedId
     fn();
     ctx.restore();
   };
-  const { you, bench, trails = [], youFocus = false } = extra;
+  const { you, bench, trails = [], youFocus = false, board = null } = extra;
+  if (board) objs.push({ y: hall.y + 34, draw: () => drawBoard(ctx, hall.x - 112, hall.y + 34, { lines: board, t }) });
   if (bench) objs.push({ y: bench.y - 2, draw: () => drawBench(ctx, bench.x, bench.y) });
   // Buildings and trees first, then names, then Clawds, so Clawds are never hidden.
   objs.sort((a, b) => a.y - b.y);
@@ -136,7 +143,8 @@ export function drawScene(ctx, cam, map, agents, activePlots, counts, selectedId
   const { dead = null, bursts = [] } = extra;
   if (dead) {
     // A limit ran out: everyone keels over, and a tombstone says when they're back.
-    objs.push({ y: hall.y + 70, draw: () => drawTombstone(ctx, hall.x + 120, hall.y + 70, { lines: dead.lines, t }) });
+    const g = graveScreen();
+    objs.push({ y: g.y, draw: () => drawTombstone(ctx, g.x, g.y, { lines: dead.lines, t }) });
   }
   for (const a of agents) {
     if (dead) {
@@ -157,7 +165,7 @@ export function drawScene(ctx, cam, map, agents, activePlots, counts, selectedId
       seed: a.seed,
     })) });
   }
-  if (you && you.x !== null) {
+  if (you && you.x !== null && you.pose !== 'inside') {
     objs.push({ y: you.y + 2, draw: scaled(you, () => drawVillager(ctx, you.x, you.y, {
       pose: you.pose, t, facing: you.facing, highlight: youFocus, wave: you.waving(t),
     })) });
@@ -206,7 +214,8 @@ export function drawScene(ctx, cam, map, agents, activePlots, counts, selectedId
     scaled(a, () => drawConfetti(ctx, a.x, a.y - clawdSize(px).h, t - b.start, a.seed, b.kind))();
   }
   if (you && you.x !== null) {
-    const sitDrop = you.pose === 'sit' ? 8 : 0;
-    scaled(you, () => drawYouTag(ctx, you.x, you.y - villagerSize().h - 6 + sitDrop))();
+    // Inside the Town Hall, only your tag shows, over the door.
+    const drop = you.pose === 'sit' ? 8 : you.pose === 'inside' ? 18 : 0;
+    scaled(you, () => drawYouTag(ctx, you.x, you.y - villagerSize().h - 6 + drop, you.pose === 'inside' ? 'You · inside' : 'You'))();
   }
 }

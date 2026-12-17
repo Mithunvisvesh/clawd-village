@@ -106,10 +106,9 @@ export function drawVillager(ctx, x, y, { px = YOU_PX, pose = 'stand', t = 0, fa
 }
 
 // The "You" name tag above the hat.
-export function drawYouTag(ctx, x, y) {
+export function drawYouTag(ctx, x, y, text = 'You') {
   ctx.save();
   ctx.font = "900 11px 'Trebuchet MS', sans-serif";
-  const text = 'You';
   const tw = ctx.measureText(text).width;
   const pw = tw + 14, ph = 17;
   roundRect(ctx, x - pw / 2, y - ph, pw, ph, 8);

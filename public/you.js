@@ -1,7 +1,10 @@
 // The "You" villager: stands beside the session you last typed into, walks there via
 // the town square when you switch, and sits on the Town Hall bench when you've
-// been away from every session for a while.
-import { townHallScreen } from './render.js';
+// been away from every session for a while. Two more moods:
+// - you said you're stepping away ("I'm going to sleep"): you go inside the Town Hall
+//   until you type again;
+// - a limit ran out: you stand at the tombstone for a moment, then wait on the bench.
+import { townHallScreen, graveScreen } from './render.js';
 import { clawdSize, MAIN_PX, SUB_PX } from './art/clawd.js';
 import { villagerSize } from './art/villager.js';
 
@@ -9,6 +12,7 @@ export const AWAY_MS = 20 * 60_000; // no prompt anywhere for this long: go sit 
 const SPEED = 120; // world px per second
 const WAVE_MS = 2200;
 const FINAL = { final: true }; // path marker: "wherever your spot is right now"
+export const MOURN_MS = 8000; // at the tombstone, before going to sit on the bench
 
 // Places to try around your Clawd, in order (world px at scale 1, from its feet):
 // beside it, then a little in front, then further out.
@@ -19,9 +23,36 @@ export function benchSpot() {
   return { x: h.x + 112, y: h.y + 54 };
 }
 
+// In front of the Town Hall's door (the arch on its right face).
+export function hallDoor() {
+  const h = townHallScreen();
+  return { x: h.x + 40, y: h.y + 28 };
+}
+
+// Beside the tombstone, facing it.
+export function graveSpot() {
+  const g = graveScreen();
+  return { x: g.x - 58, y: g.y + 4 };
+}
+
 function hallGate() {
   const h = townHallScreen();
   return { x: h.x + 30, y: h.y + 78 };
+}
+
+// The session you typed into most recently, however long ago.
+export function latestPrompt(sessions) {
+  let best = null;
+  for (const s of sessions) if (s.lastPromptTs && (!best || s.lastPromptTs > best.lastPromptTs)) best = s;
+  return best;
+}
+
+// What you're doing: 'mourn' | 'bench' (limit ran out), 'inside' (you said you're away),
+// or 'normal' (beside your session, or on the bench after 20 minutes away).
+// dead: { since } while a limit is used up.
+export function youMode(sessions, now, dead) {
+  if (dead) return now - dead.since < MOURN_MS ? 'mourn' : 'bench';
+  return latestPrompt(sessions)?.away ? 'inside' : 'normal';
 }
 
 // Picks the session you typed into most recently (null if none recent).
@@ -65,7 +96,8 @@ export class You {
     this.path = [];
     this.pose = 'stand';
     this.facing = 1;
-    this.sessionId = null; // null = on the bench
+    this.sessionId = null; // null = on the bench (or another place below)
+    this.mode = 'normal'; // see youMode()
     this.district = null;
     this.arrivedAt = 0;
     this.session = null;
@@ -73,20 +105,31 @@ export class You {
   }
 
   // Called on each data update. agents: Map of Clawds from app.js.
-  update(sessions, agents, now) {
-    const s = pickTarget(sessions, now);
+  update(sessions, agents, now, dead = null) {
+    const mode = youMode(sessions, now, dead);
+    const s = mode === 'normal' ? pickTarget(sessions, now) : null;
     const a = s && agents.get(`s:${s.id}`);
     const sessionId = a ? s.id : null;
     const district = a ? s.place.district : 'hall';
     this.session = a ? s : null;
+    this.last = latestPrompt(sessions);
     if (this.x === null) { // first update: appear in place on the next step
-      Object.assign(this, { sessionId, district, path: [], snap: true, pose: a ? 'stand' : 'sit' });
+      Object.assign(this, { sessionId, district, mode, path: [], snap: true, pose: this.restPose(mode, sessionId) });
       return;
     }
-    if (sessionId === this.sessionId) return;
+    if (sessionId === this.sessionId && mode === this.mode) return;
+    if (this.pose === 'inside') this.pose = 'stand'; // step out of the door first
     this.path = district !== this.district ? [hallGate(), FINAL] : [FINAL];
     this.sessionId = sessionId;
     this.district = district;
+    this.mode = mode;
+  }
+
+  // The pose once you've arrived.
+  restPose(mode = this.mode, sessionId = this.sessionId) {
+    if (mode === 'inside') return 'inside';
+    if (mode === 'mourn') return 'stand';
+    return sessionId ? 'stand' : 'sit';
   }
 
   // spot: where you should end up right now ({x, y}).
@@ -105,7 +148,11 @@ export class You {
       // keep to your spot (e.g. a helper arrived and took it)
       if (Math.hypot(spot.x - this.x, spot.y - this.y) > 3) this.path = [FINAL];
       else {
-        if (this.pose === 'walk') { this.pose = this.sessionId ? 'stand' : 'sit'; this.arrivedAt = now; }
+        if (this.pose === 'walk') {
+        this.pose = this.restPose();
+        this.arrivedAt = now;
+        if (this.mode === 'mourn') this.facing = 1; // look at the tombstone
+      }
         return;
       }
     }
@@ -125,6 +172,6 @@ export class You {
   }
 
   waving(now) {
-    return this.pose === 'stand' && now - this.arrivedAt < WAVE_MS;
+    return this.pose === 'stand' && this.mode !== 'mourn' && now - this.arrivedAt < WAVE_MS;
   }
 }

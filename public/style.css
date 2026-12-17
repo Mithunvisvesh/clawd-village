@@ -94,11 +94,23 @@ body {
   .btn__long { display: none; }
   .btn__short { display: inline; }
 }
+/* Then: shorter bars, and the weekly reset loses its date ("Mon 12:56 am"). */
+.pill__short { display: none; }
 @media (max-width: 1340px) {
-  .pill__word { display: none; }
   .limit__bar { width: 60px; }
   .topbar { gap: 8px; }
   .pill { padding: 3px 9px; }
+  .reset__date { display: none; }
+}
+/* Then: reset times go (they're in the tooltip and on the Town Hall board). */
+@media (max-width: 1220px) {
+  .limit__reset { display: none; }
+}
+/* Narrow: counters keep a short word ("2 busy", "1 wait"), never a bare number. */
+@media (max-width: 960px) {
+  .pill__word { display: none; }
+  .pill__short { display: inline; }
+  .pill { padding: 3px 8px; }
   .pill--working { background: #dff5d6; }
   .pill--waiting { background: #fde0dc; }
   .pill--helpers { background: #fbe4d6; }
@@ -107,7 +119,10 @@ body {
   .topbar { gap: 6px; padding: 0 8px; }
   .topbar__title { font-size: 16px; margin-right: 2px; }
   .limit__bar { width: 60px; }
-  .pill--idle, .conn { display: none; }
+  .conn { display: none; }
+}
+@media (max-width: 760px) {
+  .pill--idle { display: none; }
 }
 
 .pill {

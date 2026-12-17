@@ -38,3 +38,19 @@ test('a saved camera view is used only if it is sane and on the map', () => {
   assert.equal(usableView({ x: 5000, y: 250, zoom: 1 }, b), null);
   assert.ok(usableView({ x: -50, y: 250, zoom: 1 }, b)); // a little past the edge is fine
 });
+
+test('you: inside when your last prompt said away; tombstone, then bench, when a limit runs out', async () => {
+  const { youMode, latestPrompt, MOURN_MS } = await import('../public/you.js');
+  const now = 1_000_000_000;
+  const sessions = [
+    { id: 'a', lastPromptTs: now - 60_000, away: true },
+    { id: 'b', lastPromptTs: now - 120_000, away: false },
+  ];
+  assert.equal(latestPrompt(sessions).id, 'a');
+  assert.equal(youMode(sessions, now, null), 'inside');
+  // a newer prompt anywhere brings you back out
+  assert.equal(youMode([...sessions, { id: 'c', lastPromptTs: now - 1000, away: false }], now, null), 'normal');
+  assert.equal(youMode(sessions, now, { since: now - 1000 }), 'mourn');
+  assert.equal(youMode(sessions, now, { since: now - MOURN_MS - 1 }), 'bench');
+  assert.equal(youMode([], now, null), 'normal');
+});

@@ -248,3 +248,14 @@ test('long-looking commands get 5 minutes before the approval guess; plain ones 
   applyRecord(t, rec('user', [{ type: 'tool_result', tool_use_id: 'b1', content: 'ok' }], 6 * 60_000));
   assert.equal(t.longCalls.size, 0);
 });
+
+test('a prompt saying you are stepping away is flagged, and the next prompt clears it', async () => {
+  const { applyRecord } = await import('../lib/scan.js');
+  const t = { lastTs: 0, lastPromptTs: 0, away: false, pending: new Map(), actions: [], lastKind: null };
+  applyRecord(t, { type: 'user', timestamp: '2026-12-18T01:00:00Z', message: { content: "I'm going to sleep, carry on" } });
+  assert.equal(t.away, true);
+  applyRecord(t, { type: 'user', timestamp: '2026-12-18T01:00:05Z', message: { content: [{ type: 'tool_result', tool_use_id: 'x' }] } });
+  assert.equal(t.away, true); // tool results aren't you
+  applyRecord(t, { type: 'user', timestamp: '2026-12-18T07:00:00Z', message: { content: [{ type: 'text', text: 'morning, how did it go?' }] } });
+  assert.equal(t.away, false);
+});

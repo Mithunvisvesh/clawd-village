@@ -267,3 +267,54 @@ export function roundRect(ctx, x, y, w, h, r) {
   ctx.arcTo(x, y, x + w, y, r);
   ctx.closePath();
 }
+
+// A banner on a pole by the Town Hall: a few short lines (limits, busiest project).
+// Feet of the pole at (x, y); the banner hangs to the left of it, clear of the hall.
+export function drawBoard(ctx, x, y, { lines, t }) {
+  ctx.save();
+  ctx.font = "800 11px 'Trebuchet MS', 'Segoe UI', sans-serif";
+  const tw = Math.max(60, ...lines.map((l) => ctx.measureText(l.text).width));
+  const bw = tw + 20, lh = 14, bh = 22 + lines.length * lh;
+  const top = y - 58 - bh; // top of the banner
+  // shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.2)';
+  ctx.beginPath();
+  ctx.ellipse(x - bw * 0.4, y + 2, bw * 0.45, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // pole and arm
+  ctx.strokeStyle = '#5a4a3a';
+  ctx.lineCap = 'round';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(x, y); ctx.lineTo(x, top - 12);
+  ctx.moveTo(x, top - 6); ctx.lineTo(x - bw - 12, top - 6);
+  ctx.stroke();
+  ctx.fillStyle = '#d97757';
+  ctx.beginPath();
+  ctx.arc(x, top - 14, 4, 0, Math.PI * 2);
+  ctx.fill();
+  // cloth, gently swaying, with a swallowtail bottom
+  const sway = Math.sin(t / 900) * 1.5;
+  const R = x - 6, L = R - bw, B = top + bh;
+  ctx.beginPath();
+  ctx.moveTo(L, top - 4);
+  ctx.lineTo(R, top - 4);
+  ctx.lineTo(R + sway, B);
+  ctx.lineTo((L + R) / 2 + sway, B - 8);
+  ctx.lineTo(L + sway, B);
+  ctx.closePath();
+  ctx.fillStyle = '#fff7df';
+  ctx.fill();
+  ctx.strokeStyle = '#b9792a';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  // text
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  lines.forEach((l, i) => {
+    ctx.fillStyle = l.color || '#2b2118';
+    ctx.font = `${l.bold ? '900' : '800'} 11px 'Trebuchet MS', 'Segoe UI', sans-serif`;
+    ctx.fillText(l.text, L + 10 + sway * (i + 1) / (lines.length + 1), top + 8 + i * lh);
+  });
+  ctx.restore();
+}

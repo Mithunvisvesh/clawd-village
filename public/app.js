@@ -3,7 +3,7 @@ import { buildMap, hash } from './layout.js';
 import { Camera, drawScene, plotScreen, mapBounds } from './render.js';
 import { clawdSize, drawClawd, outfitName, MAIN_PX, SUB_PX } from './art/clawd.js';
 import { villagerSize } from './art/villager.js';
-import { You, benchSpot, spotBeside } from './you.js';
+import { You, benchSpot, spotBeside, hallDoor, graveSpot } from './you.js';
 import { Alerts } from './alerts.js';
 import { loadView, saveView } from './view.js';
 import { lightAt, skyColors, currentHour } from './daylight.js';
@@ -21,6 +21,8 @@ const alerts = new Alerts(document.getElementById('btnAlerts'), (sessionId) => {
 
 // Where You should stand right now: beside your Clawd, clear of every Clawd, or the bench.
 function youSpot() {
+  if (you.mode === 'mourn') return graveSpot();
+  if (you.mode === 'inside') return hallDoor();
   const anchor = you.sessionId && agents.get(`s:${you.sessionId}`);
   if (!anchor || anchor.homeX === undefined) return benchSpot();
   const others = [];
@@ -112,9 +114,10 @@ function applyState(state) {
     const parent = a.parentId && agents.get(a.parentId);
     if (parent && !parent.leaving) { a.tx = parent.x; a.ty = parent.y; }
   }
-  you.update(state.sessions, agents, Date.now());
-  trackCelebrations(state.sessions);
   trackDeath(state.usage);
+  board = boardLines();
+  you.update(state.sessions, agents, Date.now(), dead);
+  trackCelebrations(state.sessions);
   updateCounts();
   alerts.update(state.sessions);
   updateLimits(state.usage, state.pace);
@@ -153,14 +156,20 @@ function trackCelebrations(sessions) {
 }
 
 // ---------- limit hit: skeletons and a tombstone until the window resets ----------
-let dead = null; // { lines } while the 5-hour or weekly limit is used up
+let dead = null; // { lines, since } while the 5-hour or weekly limit is used up
+let deathSeen = false;
 function trackDeath(usage) {
+  // No usage data in this update (e.g. a source hiccup): keep things as they are.
+  if (!usage || (!usage.five_hour && !usage.seven_day)) return;
   const five = usage?.five_hour;
   const week = usage?.seven_day;
   const out = (w) => w && w.used_percentage >= 100;
   const next = out(week) ? { lines: ['weekly limit', `back ${resetText(week.resets_at, true) || 'soon'}`] }
     : out(five) ? { lines: ['5-hour limit', `back ${resetText(five.resets_at, false) || 'soon'}`] }
       : null;
+  // since: when it ran out. On page load it's treated as old news (no tombstone visit).
+  if (next) next.since = dead ? dead.since : deathSeen ? Date.now() : 0;
+  deathSeen = true;
   if (dead && !next) {
     // Back to life: gold sparkles over every session Clawd.
     for (const a of agents.values()) if (a.kind === 'main') bursts.push({ id: a.id, start: performance.now(), kind: 'sparkle' });
@@ -212,13 +221,15 @@ function resetText(sec, long) {
   return days < 1 ? time : `${d.toLocaleDateString([], { weekday: 'short' })} ${time}`;
 }
 
-// Next to the bar: "11:00 PM" for the 5-hour window, "Wed 23 Dec, 8:30 PM" for the week.
-function shortReset(sec, withDate) {
+// Next to the bar: "11:00 PM" for the 5-hour window, "Wed, 23 Dec, 8:30 PM" for the week.
+// The date part is its own span so narrow windows can drop it ("Wed 8:30 PM").
+function setShortReset(elx, sec, withDate) {
   const d = new Date(sec * 1000);
   const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  if (!withDate) return time;
-  const date = d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
-  return `${date}, ${time}`;
+  if (!withDate) { elx.textContent = `↻ ${time}`; return; }
+  const day = d.toLocaleDateString([], { weekday: 'short' });
+  const date = d.toLocaleDateString([], { day: 'numeric', month: 'short' });
+  elx.replaceChildren(`↻ ${day}`, el('span', 'reset__date', `, ${date},`), ` ${time}`);
 }
 
 function ago(sec) {
@@ -259,7 +270,9 @@ function setLimit(el, name, w, usage, long, f = null) {
   fill.style.width = `${Math.min(100, pct)}%`;
   fill.className = 'limit__fill' + (pct >= 80 ? ' limit__fill--high' : pct >= 50 ? ' limit__fill--mid' : '');
   text.textContent = pct >= 100 ? `💀 ${pct}%` : `${pct}%`;
-  resetEl.textContent = w.restarted ? 'reset' : w.resets_at ? `↻ ${shortReset(w.resets_at, long)}` : '';
+  if (w.restarted) resetEl.textContent = 'reset';
+  else if (w.resets_at) setShortReset(resetEl, w.resets_at, long);
+  else resetEl.textContent = '';
   const reset = w.restarted ? 'window has reset since the last update'
     : w.resets_at ? `resets ${resetText(w.resets_at, long)}` : '';
   const stale = usage.updated_at && Date.now() / 1000 - usage.updated_at > 30 * 60;
@@ -291,6 +304,8 @@ function updateCounts() {
 
 // ?demo shows made-up sessions and every helper type, to preview the art.
 const DEMO = new URLSearchParams(location.search).has('demo');
+// ?demo&away: your last prompt said you'd be away, so you wait inside the Town Hall.
+const DEMO_AWAY = new URLSearchParams(location.search).has('away');
 function demoSessions(buildings) {
   const pick = (district, i) => buildings.filter((b) => b.district === district)[i] || buildings[0];
   const sub = (id, type, bubble) => ({ id, type, state: 'working', bubble, actions: [bubble], description: `Demo ${type}` });
@@ -300,6 +315,7 @@ function demoSessions(buildings) {
   const mk = (id, place, state, bubble, title, subagents = []) => ({
     id, cwd: place.building, title, state, bubble: state === 'idle' ? null : bubble, actions: [bubble], place, subagents,
     lastPromptTs: id === at ? now + 60_000 : now - 5 * 60_000,
+    away: DEMO_AWAY,
   });
   return [
     mk('demo1', pick('coding', 3), 'working', 'Editing server.js', 'Demo: fix the build', [
@@ -339,11 +355,13 @@ function connect() {
   if (DEMO) {
     const inner = applyState;
     // ?demo&dead=5h or ?demo&dead=week: show the "limit hit" scene.
-    const demoDead = new URLSearchParams(location.search).get('dead');
+    // ?dead=5h|week: the limit runs out 5 s after the page loads, so you see it happen.
+    const deadParam = new URLSearchParams(location.search).get('dead');
     const now = Math.floor(Date.now() / 1000);
     let raw = null;
     applyState = (state) => {
       raw = state;
+      const demoDead = performance.now() > 5000 && deadParam;
       inner({
         ...state,
         sessions: [...state.sessions, ...demoSessions(state.buildings)],
@@ -463,12 +481,12 @@ function frame(now) {
     if (a && b.kind === 'confetti') a.hop = Math.abs(Math.sin((now - b.start) / 140)) * 12 * (1 - (now - b.start) / BURST_MS);
   }
   const trails = latest.sessions
-    .filter((s) => s.state === 'waiting' && s.id !== you.sessionId)
+    .filter((s) => s.state === 'waiting' && s.id !== you.sessionId && you.pose !== 'inside')
     .map((s) => agents.get(`s:${s.id}`))
     .filter((a) => a && !a.leaving)
     .map((a) => ({ x: a.x, y: a.y - 6 }));
   drawScene(ctx, cam, map, list, activePlots, counts, selectedId, hoverId, now,
-    { you, bench: benchSpot(), trails, youFocus: selectedId === 'you' || hoverId === 'you', shares: spendShares(), light, dead, bursts });
+    { you, bench: benchSpot(), trails, youFocus: selectedId === 'you' || hoverId === 'you', shares: spendShares(), light, dead, bursts, board });
   if (fitted && now - lastViewSave > 1000) { lastViewSave = now; saveView(cam); }
   requestAnimationFrame(frame);
 }
@@ -560,7 +578,12 @@ function youCardHtml() {
   const s = you.session;
   const waiting = latest.sessions.filter((x) => x.state === 'waiting' && x.id !== you.sessionId);
   let html = '<button class="close" id="cardClose" title="Close">×</button><h3>You</h3>';
-  if (s) {
+  if (you.mode === 'inside') {
+    const l = you.last;
+    html += `<p>Inside the Town Hall: your last prompt${l ? ` (in <b>${esc(l.title || 'a session')}</b>, ${esc(ago(l.lastPromptTs / 1000))})` : ''} said you'd be away. You'll come out when you type in any session.</p>`;
+  } else if (you.mode === 'mourn' || you.mode === 'bench') {
+    html += `<p>Your Clawds ran out of ${esc(dead?.lines[0] || 'limit')}. You paid your respects at the tombstone and are waiting on the bench until they're ${esc(dead?.lines[1] || 'back')}.</p>`;
+  } else if (s) {
     html += `<p>Last typed in <b>${esc(s.title || 'a session')}</b><br><span class="muted">${esc(s.place.building)} · ${esc(s.place.district)} · ${esc(ago(s.lastPromptTs / 1000))}</span></p>`;
   } else {
     html += '<p class="muted">Resting on the Town Hall bench: you haven\'t typed in any session for 20 minutes.</p>';
@@ -583,6 +606,27 @@ const SPEND_KINDS = {
   five: { title: 'Where your 5 hours went', usageKey: 'five_hour', last: 'Last 5 hours', withDate: false },
   week: { title: 'Where your week went', usageKey: 'seven_day', last: 'Last 7 days', withDate: true },
 };
+
+// The banner by the Town Hall: the limits in words, and where the 5 hours went.
+// Worked out on each update, not each frame.
+let board = null;
+function boardLines() {
+  const usage = latest.usage, pace = latest.pace || {};
+  const line = (name, w, f, long) => {
+    if (!w) return { text: `${name}: no data yet`, color: '#8a7a66' };
+    const pct = Math.round(w.used_percentage);
+    const back = w.resets_at ? resetText(w.resets_at, long) : '';
+    if (pct >= 100) return { text: `${name} used up · back ${back || 'soon'}`, color: '#b3261e', bold: true };
+    if (f?.fullAt) return { text: `${name} ${pct}% · runs out ~${resetText(f.fullAt / 1000, long)}`, color: '#b45f00' };
+    if (f && f.projected > pct) return { text: `${name} ${pct}% · ~${f.projected}% by ${back}` };
+    return { text: `${name} ${pct}%${back ? ` · resets ${back}` : ''}` };
+  };
+  const lines = [{ text: 'Village board', color: '#d9534f', bold: true },
+    line('5h', usage?.five_hour, pace.five, false), line('Week', usage?.seven_day, pace.week, true)];
+  const top = latest.spend?.five?.projects?.[0];
+  if (top && top.share >= 0.05) lines.push({ text: `Busiest (5h): ${top.building} · ${Math.round(top.share * 100)}%` });
+  return lines;
+}
 
 // House labels show the 5-hour share.
 function spendShares(kind = 'five') {
