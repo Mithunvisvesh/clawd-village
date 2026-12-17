@@ -55,6 +55,16 @@ npm test
 
 Open `http://localhost:4321/?demo` to see made-up sessions with every helper type.
 
+### One-click start (Windows)
+
+Run this once to put a **Clawd Village** shortcut on your desktop:
+
+```
+npm run shortcut
+```
+
+Double-click it. If the village is already running it just opens the page. Otherwise it starts the server in a minimized window called "clawd-village server", waits for it, and opens your browser. Close that window to stop the server. You can also double-click `start-village.cmd` in this folder, or run `npm run open` (which also works on macOS and Linux, where the server runs in the background and logs to your temp folder). To remove the shortcut, delete it; nothing else is installed.
+
 Settings (environment variables):
 
 | Variable | Default |

@@ -8,6 +8,8 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "start": "node server.js",
+    "open": "node launch.mjs",
+    "shortcut": "node scripts/make-shortcut.mjs",
     "test": "node --test"
   }
 }
