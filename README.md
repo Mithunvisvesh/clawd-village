@@ -12,6 +12,7 @@ A cartoony isometric village that shows your Claude Code sessions live:
 - Each **subagent** is a smaller Clawd dressed for its job: `reviewer` is a detective (fedora, magnifying glass), `Explore` an explorer (sun helmet, lantern), `general-purpose` a builder (hi-vis vest, hard hat), `Plan` an architect (suit, glasses, blueprint), `web-fetch` a courier (postal cap, satchel) and `claude-code-guide` a tour guide. Other types wear a uniform in a colour of their own. A legend shows the outfits on screen.
 - **You** are the villager in the red cap, standing beside the session you last typed into. You walk over when you switch projects and rest on the Town Hall bench when you've been away for 20 minutes. A red dotted trail leads to any session waiting for you, and **Find me** jumps to you.
 - **Limit bars** at the top show your 5-hour and weekly plan usage, with their reset times.
+- **Waiting alert:** turn on the 🔔 button to get a soft chime and a desktop notification when a Clawd starts waiting for you. Click the notification to jump to that Clawd. The tab title also shows how many are waiting, e.g. "(1) Clawd Village". It's off until you click the bell, since browsers only allow sound and notifications after a click, and it stays in your browser.
 - **States:** a hammer while editing, "zzz" when idle, and a red "!" when the session is waiting for you (a question or a plan to approve).
 - **Districts:** Coding, Research and Content, laid out from a Villages-style workspace folder. Sessions anywhere else camp in the Outskirts.
 

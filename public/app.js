@@ -4,6 +4,17 @@ import { Camera, drawScene, plotScreen, mapBounds } from './render.js';
 import { clawdSize, drawClawd, outfitName, MAIN_PX, SUB_PX } from './art/clawd.js';
 import { villagerSize } from './art/villager.js';
 import { You, benchSpot, spotBeside } from './you.js';
+import { Alerts } from './alerts.js';
+
+// Clicking a notification jumps to that Clawd and opens its card.
+const alerts = new Alerts(document.getElementById('btnAlerts'), (sessionId) => {
+  const a = agents.get(`s:${sessionId}`);
+  if (!a) return;
+  if (cam.zoom < 1.1) cam.zoom = 1.3;
+  camGoal = { x: a.x, y: a.y - 30 };
+  selectedId = a.id;
+  renderCard();
+});
 
 // Where You should stand right now: beside your Clawd, clear of every Clawd, or the bench.
 function youSpot() {
@@ -95,6 +106,7 @@ function applyState(state) {
   }
   you.update(state.sessions, agents, Date.now());
   updateCounts();
+  alerts.update(state.sessions);
   updateLimits(state.usage);
   updateLegend(state.sessions);
   renderCard();
@@ -222,7 +234,10 @@ function demoSessions(buildings) {
       sub('d3', 'general-purpose', 'Running npm test'), sub('d4', 'Plan', 'Thinking…'),
       sub('d5', 'web-fetch', 'Browsing the web'), sub('d6', 'my-custom-agent', 'Using github'),
     ]),
-    mk('demo2', pick('research', 1), 'waiting', 'Asking you something', 'Demo: paper review'),
+    // Starts waiting every 40 s, so the waiting alert can be tried in demo mode.
+    Math.floor(now / 20_000) % 2 === 0
+      ? mk('demo2', pick('research', 1), 'waiting', 'Asking you something', 'Demo: paper review')
+      : mk('demo2', pick('research', 1), 'working', 'Reading draft.tex', 'Demo: paper review'),
     mk('demo3', pick('content', 0), 'idle', 'Writing a reply', 'Demo: drafts'),
   ];
 }
@@ -232,15 +247,21 @@ function connect() {
   if (DEMO) {
     const inner = applyState;
     const now = Math.floor(Date.now() / 1000);
-    applyState = (state) => inner({
-      ...state,
-      sessions: [...state.sessions, ...demoSessions(state.buildings)],
-      usage: state.usage || {
-        five_hour: { used_percentage: 62, resets_at: now + 2 * 3600 },
-        seven_day: { used_percentage: 87, resets_at: now + 3 * 86400 },
-        updated_at: now - 120,
-      },
-    });
+    let raw = null;
+    applyState = (state) => {
+      raw = state;
+      inner({
+        ...state,
+        sessions: [...state.sessions, ...demoSessions(state.buildings)],
+        usage: state.usage || {
+          five_hour: { used_percentage: 62, resets_at: now + 2 * 3600 },
+          seven_day: { used_percentage: 87, resets_at: now + 3 * 86400 },
+          updated_at: now - 120,
+        },
+      });
+    };
+    // The server only sends when real sessions change, so re-run the demo on a timer.
+    setInterval(() => { if (raw) applyState(raw); }, 2000);
   }
   es.onopen = () => { conn.textContent = 'live'; conn.className = 'conn conn--on'; };
   es.onerror = () => { conn.textContent = 'reconnecting…'; conn.className = 'conn conn--off'; };

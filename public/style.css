@@ -169,6 +169,21 @@ body {
   color: #b9792a;
 }
 
+/* Bell: grey when off, gold when on. */
+.btn--alert {
+  border-color: #7a6a55;
+  background: linear-gradient(#cfc6b8, #a89c8a);
+  text-shadow: 0 1px 0 #5a4d3c;
+}
+.btn--alert .btn__bell { filter: grayscale(1); opacity: 0.7; }
+.btn--alert .btn__long { margin-left: 4px; }
+.btn--alert-on {
+  border-color: #a06a00;
+  background: linear-gradient(#ffd75e, #f0a820);
+  text-shadow: 0 1px 0 #a06a00;
+}
+.btn--alert-on .btn__bell { filter: none; opacity: 1; }
+
 .btn--you {
   border-color: #1f4f8a;
   background: linear-gradient(#6fb1ff, #3d7fd9);
@@ -203,6 +218,7 @@ body {
 }
 @media (max-width: 880px) {
   .topbar__title { display: none; }
+  .btn { padding: 4px 8px; }
   .limit__bar { width: 40px; }
   .limit { gap: 4px; padding-left: 6px; padding-right: 6px; }
 }
