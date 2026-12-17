@@ -1,0 +1,41 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clawd Village</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <span class="topbar__title">Clawd Village</span>
+    <div class="limit" id="lim5h" title="5-hour limit: no data yet">
+      <span class="limit__label">5h</span>
+      <div class="limit__bar"><div class="limit__fill"></div></div>
+      <span class="limit__text">–</span>
+      <span class="limit__reset"></span>
+    </div>
+    <div class="limit" id="limWeek" title="Weekly limit: no data yet">
+      <span class="limit__label">Week</span>
+      <div class="limit__bar"><div class="limit__fill"></div></div>
+      <span class="limit__text">–</span>
+      <span class="limit__reset"></span>
+    </div>
+    <span class="pill pill--working" title="Sessions working"><b id="nWorking">0</b><span class="pill__word"> working</span></span>
+    <span class="pill pill--waiting" title="Sessions waiting for you"><b id="nWaiting">0</b><span class="pill__word"> waiting</span></span>
+    <span class="pill pill--idle" title="Idle sessions"><b id="nIdle">0</b><span class="pill__word"> idle</span></span>
+    <span class="pill pill--helpers" title="Subagents (helpers) running"><b id="nHelpers">0</b><span class="pill__word"> helpers</span></span>
+    <span class="topbar__spacer"></span>
+    <button id="btnFindMe" class="btn btn--you" title="Show where you are"><span class="btn__long">Find me</span><span class="btn__short">Me</span></button>
+    <button id="btnFit" class="btn" title="Fit the whole village">Fit</button>
+    <span id="conn" class="conn conn--off">connecting…</span>
+  </header>
+  <main class="stage" id="stage">
+    <canvas id="world"></canvas>
+    <div id="card" class="card" hidden></div>
+    <div id="legend" class="legend" hidden></div>
+    <div class="hint">Drag to move · scroll to zoom · click a Clawd</div>
+  </main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,456 @@
+// Live data, Clawd movement, input and the info card.
+import { buildMap, hash } from './layout.js';
+import { Camera, drawScene, plotScreen, mapBounds } from './render.js';
+import { clawdSize, drawClawd, outfitName, MAIN_PX, SUB_PX } from './art/clawd.js';
+import { villagerSize } from './art/villager.js';
+import { You, benchSpot, spotBeside } from './you.js';
+
+// Where You should stand right now: beside your Clawd, clear of every Clawd, or the bench.
+function youSpot() {
+  const anchor = you.sessionId && agents.get(`s:${you.sessionId}`);
+  if (!anchor || anchor.homeX === undefined) return benchSpot();
+  const others = [];
+  for (const a of agents.values()) {
+    if (a.leaving || !a.data || a.homeX === undefined) continue;
+    others.push({ x: a.homeX, y: a.homeY, kind: a.kind });
+  }
+  return spotBeside({ x: anchor.homeX, y: anchor.homeY }, others, cam.agentScale);
+}
+
+const you = new You();
+let camGoal = null; // smooth pan target for "Find me"
+
+const canvas = document.getElementById('world');
+const ctx = canvas.getContext('2d');
+const card = document.getElementById('card');
+const conn = document.getElementById('conn');
+const cam = new Camera();
+
+let map = buildMap([]);
+let mapKey = '';
+let fitted = false;
+let latest = { buildings: [], sessions: [] };
+const agents = new Map(); // id -> agent
+let selectedId = null;
+let hoverId = null;
+let dpr = 1;
+
+const WALK_SPEED = 70; // world px per second
+
+// ---------- data ----------
+function applyState(state) {
+  latest = state;
+  const key = state.buildings.map((b) => b.id).join('|');
+  if (key !== mapKey) {
+    map = buildMap(state.buildings);
+    mapKey = key;
+    if (!fitted) { cam.fit(mapBounds(map)); fitted = true; }
+  }
+  const plotById = new Map(map.plots.map((p) => [p.id, p]));
+  const live = new Set();
+  // group sessions by building so several Clawds can stand side by side
+  const perPlot = new Map();
+  for (const s of state.sessions) {
+    const list = perPlot.get(s.place.id) || [];
+    list.push(s);
+    perPlot.set(s.place.id, list);
+  }
+  for (const [plotId, list] of perPlot) {
+    const plot = plotById.get(plotId);
+    if (!plot) continue;
+    const base = plotScreen(plot);
+    list.forEach((s, i) => {
+      const tx = base.x + (i - (list.length - 1) / 2) * 44;
+      const ty = base.y + 46;
+      const id = `s:${s.id}`;
+      live.add(id);
+      let a = agents.get(id);
+      if (!a) {
+        a = { id, kind: 'main', x: tx, y: ty, alpha: 0, seed: (hash(id) % 1000) / 160 };
+        agents.set(id, a);
+      }
+      Object.assign(a, { tx, ty, homeX: tx, homeY: ty, data: s, leaving: false });
+      const subs = s.subagents || [];
+      subs.forEach((sub, j) => {
+        const sid = `a:${sub.id}`;
+        live.add(sid);
+        // Helpers line up on the path in front of their parent: right, left, right…
+        const k = Math.floor(j / 2) % 2 + 1, side = j % 2 === 0 ? 1 : -1, row = Math.floor(j / 4);
+        const sx = tx + side * (k * 34 + 4) + (row % 2) * 17, sy = ty + 8 + row * 26 + (k % 2) * 5;
+        let b = agents.get(sid);
+        if (!b) {
+          b = { id: sid, kind: 'sub', x: tx, y: ty, alpha: 0, seed: (hash(sid) % 1000) / 160, wanderAt: 0 };
+          agents.set(sid, b);
+        }
+        Object.assign(b, { homeX: sx, homeY: sy, parentId: id, data: { ...sub, project: s.place.building, parentTitle: s.title }, leaving: false });
+        if (b.tx === undefined) { b.tx = sx; b.ty = sy; }
+      });
+    });
+  }
+  for (const a of agents.values()) {
+    if (live.has(a.id) || a.leaving) continue;
+    a.leaving = true;
+    const parent = a.parentId && agents.get(a.parentId);
+    if (parent && !parent.leaving) { a.tx = parent.x; a.ty = parent.y; }
+  }
+  you.update(state.sessions, agents, Date.now());
+  updateCounts();
+  updateLimits(state.usage);
+  updateLegend(state.sessions);
+  renderCard();
+}
+
+// ---------- outfit legend: a tiny drawing of each outfit on screen ----------
+const legend = document.getElementById('legend');
+let legendKey = '';
+function legendIcon(type) {
+  const c = document.createElement('canvas');
+  const r = window.devicePixelRatio || 1;
+  c.width = 36 * r; c.height = 26 * r; // room for the flag, lantern, magnifier and hats
+  c.className = 'legend__icon';
+  const g = c.getContext('2d');
+  g.scale(r, r);
+  drawClawd(g, 16, 24, { px: 1.4, t: 0, walking: false, state: 'working', outfit: type, alpha: 1, seed: 0 });
+  return c;
+}
+function updateLegend(sessions) {
+  const types = [...new Set(sessions.flatMap((s) => (s.subagents || []).map((a) => a.type)))].sort();
+  const key = sessions.length ? `main|${types.join('|')}` : '';
+  if (key === legendKey) return;
+  legendKey = key;
+  legend.replaceChildren();
+  legend.hidden = !sessions.length;
+  for (const type of [null, ...types]) {
+    const item = document.createElement('span');
+    item.className = 'legend__item';
+    const label = type === null ? 'session' : type;
+    const text = type === null ? 'session' : `${label} · ${outfitName(type)}`;
+    const span = document.createElement('span');
+    span.className = 'legend__text';
+    span.textContent = text;
+    item.title = text; // narrow windows show icons only
+    item.append(legendIcon(type), span);
+    legend.append(item);
+  }
+}
+
+// ---------- plan limits (from the status line script) ----------
+function resetText(sec, long) {
+  if (!sec) return '';
+  const d = new Date(sec * 1000);
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (!long) return time;
+  const days = (d - Date.now()) / 86_400_000;
+  return days < 1 ? time : `${d.toLocaleDateString([], { weekday: 'short' })} ${time}`;
+}
+
+// Next to the bar: "11:00 PM" for the 5-hour window, "Wed 23 Dec, 8:30 PM" for the week.
+function shortReset(sec, withDate) {
+  const d = new Date(sec * 1000);
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (!withDate) return time;
+  const date = d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+  return `${date}, ${time}`;
+}
+
+function ago(sec) {
+  const m = Math.round((Date.now() / 1000 - sec) / 60);
+  if (m < 1) return 'just now';
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
+}
+
+function setLimit(el, name, w, usage, long) {
+  const fill = el.querySelector('.limit__fill');
+  const text = el.querySelector('.limit__text');
+  const resetEl = el.querySelector('.limit__reset');
+  if (!w) {
+    fill.style.width = '0';
+    text.textContent = '–';
+    resetEl.textContent = '';
+    el.title = `${name}: no data yet. Check the server log for a "usage API" message, or reply once in a Claude Code terminal session.`;
+    el.classList.add('limit--stale');
+    return;
+  }
+  const pct = Math.round(w.used_percentage);
+  fill.style.width = `${Math.min(100, pct)}%`;
+  fill.className = 'limit__fill' + (pct >= 80 ? ' limit__fill--high' : pct >= 50 ? ' limit__fill--mid' : '');
+  text.textContent = `${pct}%`;
+  resetEl.textContent = w.restarted ? 'reset' : w.resets_at ? `↻ ${shortReset(w.resets_at, long)}` : '';
+  const reset = w.restarted ? 'window has reset since the last update'
+    : w.resets_at ? `resets ${resetText(w.resets_at, long)}` : '';
+  const stale = usage.updated_at && Date.now() / 1000 - usage.updated_at > 30 * 60;
+  const from = usage.source === 'api' ? 'usage API' : 'status line';
+  el.title = `${name}: ${pct}% used${reset ? ', ' + reset : ''}. Counts all Claude use (terminal, desktop, cloud, chat). Updated ${usage.updated_at ? ago(usage.updated_at) : 'at an unknown time'} from the ${from}.`;
+  el.classList.toggle('limit--stale', !!stale);
+}
+
+function updateLimits(usage) {
+  setLimit(document.getElementById('lim5h'), '5-hour limit', usage?.five_hour, usage || {}, false);
+  setLimit(document.getElementById('limWeek'), 'Weekly limit', usage?.seven_day, usage || {}, true);
+}
+
+function updateCounts() {
+  const c = { working: 0, waiting: 0, idle: 0, helpers: 0 };
+  for (const s of latest.sessions) {
+    c[s.state] = (c[s.state] || 0) + 1;
+    c.helpers += (s.subagents || []).length;
+  }
+  document.getElementById('nWorking').textContent = c.working;
+  document.getElementById('nWaiting').textContent = c.waiting;
+  document.getElementById('nIdle').textContent = c.idle;
+  document.getElementById('nHelpers').textContent = c.helpers;
+  return c;
+}
+
+// ?demo shows made-up sessions and every helper type, to preview the art.
+const DEMO = new URLSearchParams(location.search).has('demo');
+function demoSessions(buildings) {
+  const pick = (district, i) => buildings.filter((b) => b.district === district)[i] || buildings[0];
+  const sub = (id, type, bubble) => ({ id, type, state: 'working', bubble, actions: [bubble], description: `Demo ${type}` });
+  // "You" hops between demo1 and demo3 every 12 s, so you can watch the walk.
+  const now = Date.now();
+  const at = Math.floor(now / 12_000) % 2 === 0 ? 'demo1' : 'demo3';
+  const mk = (id, place, state, bubble, title, subagents = []) => ({
+    id, cwd: place.building, title, state, bubble: state === 'idle' ? null : bubble, actions: [bubble], place, subagents,
+    lastPromptTs: id === at ? now + 60_000 : now - 5 * 60_000,
+  });
+  return [
+    mk('demo1', pick('coding', 3), 'working', 'Editing server.js', 'Demo: fix the build', [
+      sub('d1', 'reviewer', "Searching 'TODO'"), sub('d2', 'Explore', 'Reading app.js'),
+      sub('d3', 'general-purpose', 'Running npm test'), sub('d4', 'Plan', 'Thinking…'),
+      sub('d5', 'web-fetch', 'Browsing the web'), sub('d6', 'my-custom-agent', 'Using github'),
+    ]),
+    mk('demo2', pick('research', 1), 'waiting', 'Asking you something', 'Demo: paper review'),
+    mk('demo3', pick('content', 0), 'idle', 'Writing a reply', 'Demo: drafts'),
+  ];
+}
+
+function connect() {
+  const es = new EventSource('/events');
+  if (DEMO) {
+    const inner = applyState;
+    const now = Math.floor(Date.now() / 1000);
+    applyState = (state) => inner({
+      ...state,
+      sessions: [...state.sessions, ...demoSessions(state.buildings)],
+      usage: state.usage || {
+        five_hour: { used_percentage: 62, resets_at: now + 2 * 3600 },
+        seven_day: { used_percentage: 87, resets_at: now + 3 * 86400 },
+        updated_at: now - 120,
+      },
+    });
+  }
+  es.onopen = () => { conn.textContent = 'live'; conn.className = 'conn conn--on'; };
+  es.onerror = () => { conn.textContent = 'reconnecting…'; conn.className = 'conn conn--off'; };
+  es.onmessage = (ev) => {
+    if (!ev.data) return;
+    try { applyState(JSON.parse(ev.data)); } catch { /* ignore a bad frame */ }
+  };
+}
+
+// ---------- movement ----------
+function step(dt, now) {
+  for (const a of [...agents.values()]) {
+    if (a.kind === 'sub' && !a.leaving && a.data.state === 'working' && now > a.wanderAt) {
+      // small wander around its spot while it works
+      a.tx = a.homeX + (Math.random() - 0.5) * 10;
+      a.ty = a.homeY + (Math.random() - 0.5) * 6;
+      a.wanderAt = now + 2500 + Math.random() * 3000;
+    } else if (a.kind === 'main' && !a.leaving) {
+      a.tx = a.homeX; a.ty = a.homeY;
+    }
+    const dx = a.tx - a.x, dy = a.ty - a.y;
+    const dist = Math.hypot(dx, dy);
+    const move = WALK_SPEED * dt;
+    if (dist > 0.5) {
+      const k = Math.min(1, move / dist);
+      a.x += dx * k; a.y += dy * k;
+      a.walking = dist > 2;
+    } else {
+      a.walking = false;
+    }
+    if (a.leaving) {
+      a.alpha -= dt * (a.kind === 'sub' && dist > 4 ? 0.35 : 1.2);
+      if (a.alpha <= 0) {
+        agents.delete(a.id);
+        if (selectedId === a.id) { selectedId = null; renderCard(); }
+      }
+    } else {
+      a.alpha = Math.min(1, a.alpha + dt * 2);
+    }
+  }
+}
+
+// ---------- drawing loop ----------
+function resize() {
+  dpr = window.devicePixelRatio || 1;
+  const r = canvas.getBoundingClientRect();
+  cam.w = r.width; cam.h = r.height;
+  canvas.width = Math.round(r.width * dpr);
+  canvas.height = Math.round(r.height * dpr);
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.1, (now - last) / 1000);
+  last = now;
+  step(dt, now);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const g = ctx.createLinearGradient(0, 0, 0, canvas.height);
+  g.addColorStop(0, '#8fd3ff');
+  g.addColorStop(1, '#c9ecff');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  cam.apply(ctx, dpr);
+  const activePlots = new Set(latest.sessions.filter((s) => s.state !== 'idle').map((s) => s.place.id));
+  const counts = { working: 0, waiting: 0, idle: 0 };
+  for (const s of latest.sessions) counts[s.state] = (counts[s.state] || 0) + 1;
+  const list = [...agents.values()].filter((a) => a.data);
+  you.step(dt, now, youSpot(), cam.agentScale);
+  if (camGoal) { // smooth pan for "Find me"
+    cam.x += (camGoal.x - cam.x) * Math.min(1, dt * 5);
+    cam.y += (camGoal.y - cam.y) * Math.min(1, dt * 5);
+    if (Math.hypot(camGoal.x - cam.x, camGoal.y - cam.y) < 1) camGoal = null;
+  }
+  const trails = latest.sessions
+    .filter((s) => s.state === 'waiting' && s.id !== you.sessionId)
+    .map((s) => agents.get(`s:${s.id}`))
+    .filter((a) => a && !a.leaving)
+    .map((a) => ({ x: a.x, y: a.y - 6 }));
+  drawScene(ctx, cam, map, list, activePlots, counts, selectedId, hoverId, now,
+    { you, bench: benchSpot(), trails, youFocus: selectedId === 'you' || hoverId === 'you' });
+  requestAnimationFrame(frame);
+}
+
+// ---------- input ----------
+function agentAt(sx, sy) {
+  const w = cam.toWorld(sx, sy);
+  let best = null;
+  if (you.x !== null) {
+    const vs = villagerSize();
+    const vw = vs.w * cam.agentScale, vh = vs.h * cam.agentScale;
+    if (Math.abs(w.x - you.x) <= vw / 2 + 4 && w.y <= you.y + 4 && w.y >= you.y - vh - 4) {
+      best = { id: 'you', y: you.y };
+    }
+  }
+  for (const a of agents.values()) {
+    if (a.leaving || !a.data) continue;
+    const size = clawdSize(a.kind === 'main' ? MAIN_PX : SUB_PX);
+    const aw = size.w * cam.agentScale, ah = size.h * cam.agentScale;
+    if (Math.abs(w.x - a.x) <= aw / 2 + 4 && w.y <= a.y + 4 && w.y >= a.y - ah - 4) {
+      if (!best || a.y > best.y) best = a;
+    }
+  }
+  return best;
+}
+
+let drag = null;
+canvas.addEventListener('pointerdown', (e) => {
+  drag = { x: e.clientX, y: e.clientY, camX: cam.x, camY: cam.y, moved: false };
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointermove', (e) => {
+  const r = canvas.getBoundingClientRect();
+  if (drag) {
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
+    if (drag.moved) {
+      canvas.classList.add('dragging');
+      camGoal = null;
+      cam.x = drag.camX - dx / cam.zoom;
+      cam.y = drag.camY - dy / cam.zoom;
+    }
+    return;
+  }
+  const a = agentAt(e.clientX - r.left, e.clientY - r.top);
+  hoverId = a ? a.id : null;
+  canvas.classList.toggle('pointing', !!a);
+});
+canvas.addEventListener('pointerup', (e) => {
+  canvas.classList.remove('dragging');
+  if (drag && !drag.moved) {
+    const r = canvas.getBoundingClientRect();
+    const a = agentAt(e.clientX - r.left, e.clientY - r.top);
+    selectedId = a ? a.id : null;
+    renderCard();
+  }
+  drag = null;
+});
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const r = canvas.getBoundingClientRect();
+  const sx = e.clientX - r.left, sy = e.clientY - r.top;
+  const before = cam.toWorld(sx, sy);
+  cam.zoom = Math.max(0.3, Math.min(2.5, cam.zoom * Math.exp(-e.deltaY * 0.0015)));
+  const after = cam.toWorld(sx, sy);
+  cam.x += before.x - after.x;
+  cam.y += before.y - after.y;
+}, { passive: false });
+document.getElementById('btnFit').addEventListener('click', () => { camGoal = null; cam.fit(mapBounds(map)); });
+document.getElementById('btnFindMe').addEventListener('click', () => {
+  if (you.x === null) return;
+  if (cam.zoom < 1.1) cam.zoom = 1.3;
+  camGoal = { x: you.x, y: you.y - 30 };
+  selectedId = 'you';
+  renderCard();
+});
+
+function youCardHtml() {
+  const s = you.session;
+  const waiting = latest.sessions.filter((x) => x.state === 'waiting' && x.id !== you.sessionId);
+  let html = '<button class="close" id="cardClose" title="Close">×</button><h3>You</h3>';
+  if (s) {
+    html += `<p>Last typed in <b>${esc(s.title || 'a session')}</b><br><span class="muted">${esc(s.place.building)} · ${esc(s.place.district)} · ${esc(ago(s.lastPromptTs / 1000))}</span></p>`;
+  } else {
+    html += '<p class="muted">Resting on the Town Hall bench: you haven\'t typed in any session for 20 minutes.</p>';
+  }
+  if (waiting.length) {
+    html += `<div><b>Waiting for you</b> (red trails)</div><ul>${waiting.map((w) => `<li>${esc(w.title || 'a session')} <span class="muted">· ${esc(w.place.building)}</span></li>`).join('')}</ul>`;
+  }
+  html += '<p class="muted">Follows the session you last typed into. It can\'t see which window you\'re looking at, and cloud sessions aren\'t on this PC.</p>';
+  return html;
+}
+window.addEventListener('resize', resize);
+
+// ---------- info card ----------
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function renderCard() {
+  if (selectedId === 'you') {
+    card.innerHTML = youCardHtml();
+    card.hidden = false;
+    document.getElementById('cardClose').onclick = () => { selectedId = null; renderCard(); };
+    return;
+  }
+  const a = selectedId && agents.get(selectedId);
+  if (!a || !a.data) { card.hidden = true; return; }
+  const d = a.data;
+  const actions = (d.actions || []).slice().reverse().map((x) => `<li>${esc(x)}</li>`).join('') || '<li class="muted">nothing yet</li>';
+  let html = '<button class="close" id="cardClose" title="Close">×</button>';
+  if (a.kind === 'main') {
+    const subs = (d.subagents || []).map((s) => `<li><b>${esc(s.type)}</b>: ${esc(s.bubble)}</li>`).join('');
+    html += `<h3>${esc(d.title || 'Untitled session')}</h3>
+      <div class="muted">${esc(d.place.building)} · ${esc(d.place.district)}</div>
+      <p>State: <span class="state state--${esc(d.state)}">${esc(d.state)}</span></p>
+      <div><b>Recent actions</b> (newest first)</div><ol>${actions}</ol>
+      ${subs ? `<div><b>Helpers</b></div><ul>${subs}</ul>` : ''}
+      <div class="muted">${esc(d.cwd)}</div>`;
+  } else {
+    html += `<h3>${esc(d.type)} helper</h3>
+      <div class="muted">for ${esc(d.parentTitle || 'a session')} · ${esc(d.project)}</div>
+      ${d.description ? `<p>${esc(d.description)}</p>` : ''}
+      <p>State: <span class="state state--${esc(d.state)}">${esc(d.state)}</span></p>
+      <div><b>Recent actions</b> (newest first)</div><ol>${actions}</ol>`;
+  }
+  card.innerHTML = html;
+  card.hidden = false;
+  document.getElementById('cardClose').onclick = () => { selectedId = null; renderCard(); };
+}
+
+resize();
+connect();
+requestAnimationFrame(frame);
