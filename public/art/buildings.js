@@ -109,6 +109,49 @@ export function drawHouse(ctx, x, y, { roof, wall, active, dim, t }) {
 }
 
 // A small tent for sessions outside the Villages workspace.
+// Night: the same windows as drawHouse, lit warm yellow with a soft halo, drawn
+// over the night tint. Brighter where a session is working.
+export function drawHouseLights(ctx, x, y, { active, alpha }) {
+  if (alpha <= 0) return;
+  const w = TILE_W * 0.82, h = TILE_H * 0.82;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const lit = active ? '#ffe680' : '#f5c65a';
+  const halo = (hx, hy) => {
+    const g = ctx.createRadialGradient(hx, hy, 1, hx, hy, active ? 22 : 14);
+    g.addColorStop(0, active ? 'rgba(255,214,90,0.55)' : 'rgba(255,200,90,0.3)');
+    g.addColorStop(1, 'rgba(255,200,90,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(hx - 24, hy - 24, 48, 48);
+  };
+  for (const f of [0.3, 0.7]) {
+    const wx = x - w * f, wy = y + h * (1 - f) - 18;
+    halo(wx - 1.5, wy + 4);
+    poly(ctx, [[wx - 6, wy - 3], [wx + 3, wy + 1.5], [wx + 3, wy + 11.5], [wx - 6, wy + 7]], lit);
+  }
+  const wx = x + w * 0.8, wy = y + h * 0.2 - 20;
+  halo(wx - 0.5, wy + 5);
+  poly(ctx, [[wx - 5, wy + 2.5], [wx + 4, wy - 2], [wx + 4, wy + 8], [wx - 5, wy + 12.5]], lit);
+  ctx.restore();
+}
+
+// Night: a little lantern glow at a tent's door.
+export function drawTentLight(ctx, x, y, { active, alpha }) {
+  if (alpha <= 0) return;
+  const w = TILE_W * 0.6, h = TILE_H * 0.6;
+  const lx = x + w * 0.62, ly = y + h * 0.1 - 8;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const g = ctx.createRadialGradient(lx, ly, 1, lx, ly, active ? 20 : 12);
+  g.addColorStop(0, 'rgba(255,214,90,0.6)');
+  g.addColorStop(1, 'rgba(255,200,90,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(lx - 22, ly - 22, 44, 44);
+  ctx.fillStyle = '#ffe680';
+  ctx.fillRect(lx - 2, ly - 3, 4, 5);
+  ctx.restore();
+}
+
 export function drawTent(ctx, x, y, { roof, active, t }) {
   const w = TILE_W * 0.6, h = TILE_H * 0.6;
   ctx.fillStyle = 'rgba(0,0,0,0.18)';

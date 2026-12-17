@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Scanner, applyRecord, stateOf, classify, approvalAfterMs } from '../lib/scan.js';
+import { Scanner, applyRecord, stateOf, classify, approvalAfterMs, looksLong } from '../lib/scan.js';
 
 const T0 = Date.parse('2026-12-17T10:00:00Z');
 const iso = (ms) => new Date(T0 + ms).toISOString();
@@ -211,7 +211,7 @@ test('the scanner reports approval waits for sessions and for helpers (which inh
 test('the approval guess stops after 10 minutes, so a killed session goes idle', () => {
   const t = newT();
   applyRecord(t, { ...rec('user', 'go', 0), permissionMode: 'default' });
-  applyRecord(t, rec('assistant', [{ type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'make' } }], 1000));
+  applyRecord(t, rec('assistant', [{ type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'node tool.js' } }], 1000));
   assert.equal(classify(t, T0 + 60_000).state, 'working');
   assert.equal(classify(t, T0 + 2 * 60_000).waitKind, 'approval');
   assert.equal(classify(t, T0 + 11 * 60_000).state, 'idle');
@@ -222,11 +222,29 @@ test('parallel calls: a result for one restarts the clock; the quickest pending 
   applyRecord(t, { ...rec('user', 'go', 0), permissionMode: 'acceptEdits' });
   applyRecord(t, rec('assistant', [
     { type: 'tool_use', id: 'r1', name: 'Read', input: { file_path: 'a' } },
-    { type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'make' } },
+    { type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'node tool.js' } },
     { type: 'tool_use', id: 'e1', name: 'Edit', input: { file_path: 'b' } },
   ], 1000));
   assert.equal(classify(t, T0 + 35_000).tool, 'Read'); // Edit is auto-approved in acceptEdits
   applyRecord(t, rec('user', [{ type: 'tool_result', tool_use_id: 'r1', content: 'x' }], 36_000));
   assert.equal(classify(t, T0 + 60_000).state, 'working'); // only Bash (90 s) and Edit (never) left, clock restarted
   assert.deepEqual(classify(t, T0 + 130_000), { state: 'waiting', waitKind: 'approval', tool: 'Bash' });
+});
+
+test('long-looking commands get 5 minutes before the approval guess; plain ones keep 90 s', () => {
+  assert.ok(looksLong('npm install'));
+  assert.ok(looksLong('cd app && npm run build'));
+  assert.ok(looksLong('python -m pytest -q'));
+  assert.ok(looksLong('docker compose up'));
+  assert.ok(!looksLong('ls -la'));
+  assert.ok(!looksLong('git status'));
+  assert.equal(approvalAfterMs('Bash', 'default', true), 5 * 60_000);
+  assert.equal(approvalAfterMs('Bash', 'auto', true), null);
+  const t = newT();
+  applyRecord(t, { ...rec('user', 'go', 0), permissionMode: 'default' });
+  applyRecord(t, rec('assistant', [{ type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'npm test' } }], 1000));
+  assert.equal(classify(t, T0 + 2 * 60_000).state, 'working');
+  assert.equal(classify(t, T0 + 6 * 60_000).waitKind, 'approval');
+  applyRecord(t, rec('user', [{ type: 'tool_result', tool_use_id: 'b1', content: 'ok' }], 6 * 60_000));
+  assert.equal(t.longCalls.size, 0);
 });

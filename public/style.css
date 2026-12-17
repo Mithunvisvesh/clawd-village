@@ -52,8 +52,21 @@ body {
   background: #e9dcc0;
   border: 2px solid #8a5a2b;
   overflow: hidden;
+  position: relative;
 }
+/* Forecast: where the bar will be at reset, at the current pace. */
+.limit__ghost {
+  position: absolute;
+  left: 0; top: 0; bottom: 0;
+  width: 0;
+  background: repeating-linear-gradient(135deg, rgba(138,90,43,0.28) 0 4px, rgba(138,90,43,0.12) 4px 8px);
+  transition: width 0.6s ease;
+}
+.limit__warn { color: #c96a00; font-weight: 900; }
+.limit__warn[hidden] { display: none; }
+@media (max-width: 760px) { .limit__warn { display: none; } }
 .limit__fill {
+  position: relative;
   height: 100%;
   width: 0;
   background: linear-gradient(#8fe36b, #4fae32);
@@ -76,10 +89,13 @@ body {
 
 /* Narrow windows: keep the limit bars and reset times; counters become coloured numbers. */
 .btn__short { display: none; }
-@media (max-width: 1340px) {
-  .pill__word { display: none; }
+/* First, shorter button labels ("Find me" becomes "Me", the bell loses its words). */
+@media (max-width: 1480px) {
   .btn__long { display: none; }
   .btn__short { display: inline; }
+}
+@media (max-width: 1340px) {
+  .pill__word { display: none; }
   .limit__bar { width: 60px; }
   .topbar { gap: 8px; }
   .pill { padding: 3px 9px; }
@@ -180,6 +196,8 @@ body {
 .spend__bar i { display: block; height: 100%; background: linear-gradient(90deg, #f0a820, #d9534f); border-radius: 5px; }
 .spend__pct { text-align: right; }
 .spend__note { font-size: 11px; line-height: 1.35; }
+.spend__pace { margin: 6px 0 0; font-size: 13px; }
+.spend__pace--warn { color: #c96a00; font-weight: 700; }
 .spend__partial { font-size: 12px; color: #a06a00; margin: 6px 0 0; }
 
 /* Bell: grey when off, gold when on. */

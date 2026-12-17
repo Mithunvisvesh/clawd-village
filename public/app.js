@@ -5,6 +5,9 @@ import { clawdSize, drawClawd, outfitName, MAIN_PX, SUB_PX } from './art/clawd.j
 import { villagerSize } from './art/villager.js';
 import { You, benchSpot, spotBeside } from './you.js';
 import { Alerts } from './alerts.js';
+import { loadView, saveView } from './view.js';
+import { lightAt, skyColors, currentHour } from './daylight.js';
+import { BURST_MS } from './art/fun.js';
 
 // Clicking a notification jumps to that Clawd and opens its card.
 const alerts = new Alerts(document.getElementById('btnAlerts'), (sessionId) => {
@@ -55,7 +58,12 @@ function applyState(state) {
   if (key !== mapKey) {
     map = buildMap(state.buildings);
     mapKey = key;
-    if (!fitted) { cam.fit(mapBounds(map)); fitted = true; }
+    if (!fitted) {
+      // Come back to where you were looking last time, if that still makes sense.
+      const v = loadView(mapBounds(map));
+      if (v) Object.assign(cam, v); else cam.fit(mapBounds(map));
+      fitted = true;
+    }
   }
   const plotById = new Map(map.plots.map((p) => [p.id, p]));
   const live = new Set();
@@ -105,11 +113,59 @@ function applyState(state) {
     if (parent && !parent.leaving) { a.tx = parent.x; a.ty = parent.y; }
   }
   you.update(state.sessions, agents, Date.now());
+  trackCelebrations(state.sessions);
+  trackDeath(state.usage);
   updateCounts();
   alerts.update(state.sessions);
-  updateLimits(state.usage);
+  updateLimits(state.usage, state.pace);
   updateLegend(state.sessions);
   renderCard();
+}
+
+// ---------- celebration: confetti when a session finishes a long turn ----------
+// Shorter in demo mode, so it shows up quickly.
+const CELEBRATE_AFTER_MS = new URLSearchParams(location.search).has('demo') ? 20_000 : 60_000;
+const workSince = new Map(); // session id -> { since, watched, last }
+let bursts = []; // { id: agent id, start: performance.now(), kind }
+let seenOnce = false;
+
+function trackCelebrations(sessions) {
+  const now = Date.now();
+  const live = new Set();
+  for (const s of sessions) {
+    live.add(s.id);
+    const w = workSince.get(s.id);
+    if (s.state !== 'idle') {
+      // watched: we saw the turn start (not already busy when the page loaded).
+      if (!w) workSince.set(s.id, { since: now, watched: seenOnce, last: s.state });
+      else w.last = s.state;
+    } else if (w) {
+      // Only a turn we watched from the start, that was working (not waiting on
+      // you, or timing out) right before it finished.
+      if (w.watched && w.last === 'working' && now - w.since >= CELEBRATE_AFTER_MS && !dead) {
+        bursts.push({ id: `s:${s.id}`, start: performance.now(), kind: 'confetti' });
+      }
+      workSince.delete(s.id);
+    }
+  }
+  for (const id of workSince.keys()) if (!live.has(id)) workSince.delete(id);
+  seenOnce = true;
+}
+
+// ---------- limit hit: skeletons and a tombstone until the window resets ----------
+let dead = null; // { lines } while the 5-hour or weekly limit is used up
+function trackDeath(usage) {
+  const five = usage?.five_hour;
+  const week = usage?.seven_day;
+  const out = (w) => w && w.used_percentage >= 100;
+  const next = out(week) ? { lines: ['weekly limit', `back ${resetText(week.resets_at, true) || 'soon'}`] }
+    : out(five) ? { lines: ['5-hour limit', `back ${resetText(five.resets_at, false) || 'soon'}`] }
+      : null;
+  if (dead && !next) {
+    // Back to life: gold sparkles over every session Clawd.
+    for (const a of agents.values()) if (a.kind === 'main') bursts.push({ id: a.id, start: performance.now(), kind: 'sparkle' });
+  }
+  dead = next;
 }
 
 // ---------- outfit legend: a tiny drawing of each outfit on screen ----------
@@ -173,8 +229,22 @@ function ago(sec) {
   return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
 }
 
-function setLimit(el, name, w, usage, long) {
+// One line about the forecast, for tooltips and cards.
+function paceText(f, long) {
+  if (!f) return '';
+  if (f.hit) return 'Limit reached.';
+  const how = f.method === 'recent' ? 'pace over the last hour' : 'average pace since the window started';
+  if (f.fullAt) return `At this pace you'll run out around ${resetText(f.fullAt / 1000, long)} (${how}).`;
+  return `On pace for about ${f.projected}% at reset (${how}).`;
+}
+
+function setLimit(el, name, w, usage, long, f = null) {
   const fill = el.querySelector('.limit__fill');
+  const ghost = el.querySelector('.limit__ghost');
+  const warn = el.querySelector('.limit__warn');
+  ghost.style.width = w && f && !f.hit && f.projected > w.used_percentage ? `${Math.min(100, f.projected)}%` : '0';
+  warn.hidden = !(w && f && f.fullAt && w.used_percentage < 100);
+  warn.title = warn.hidden ? '' : paceText(f, long);
   const text = el.querySelector('.limit__text');
   const resetEl = el.querySelector('.limit__reset');
   if (!w) {
@@ -188,21 +258,22 @@ function setLimit(el, name, w, usage, long) {
   const pct = Math.round(w.used_percentage);
   fill.style.width = `${Math.min(100, pct)}%`;
   fill.className = 'limit__fill' + (pct >= 80 ? ' limit__fill--high' : pct >= 50 ? ' limit__fill--mid' : '');
-  text.textContent = `${pct}%`;
+  text.textContent = pct >= 100 ? `💀 ${pct}%` : `${pct}%`;
   resetEl.textContent = w.restarted ? 'reset' : w.resets_at ? `↻ ${shortReset(w.resets_at, long)}` : '';
   const reset = w.restarted ? 'window has reset since the last update'
     : w.resets_at ? `resets ${resetText(w.resets_at, long)}` : '';
   const stale = usage.updated_at && Date.now() / 1000 - usage.updated_at > 30 * 60;
   const from = usage.source === 'api' ? 'usage API' : 'status line';
-  el.title = `${name}: ${pct}% used${reset ? ', ' + reset : ''}. Counts all Claude use (terminal, desktop, cloud, chat). Updated ${usage.updated_at ? ago(usage.updated_at) : 'at an unknown time'} from the ${from}.`;
+  const pace = paceText(f, long);
+  el.title = `${name}: ${pct}% used${reset ? ', ' + reset : ''}.${pace ? ' ' + pace : ''} Counts all Claude use (terminal, desktop, cloud, chat). Updated ${usage.updated_at ? ago(usage.updated_at) : 'at an unknown time'} from the ${from}.`;
   el.classList.toggle('limit--stale', !!stale);
 }
 
-function updateLimits(usage) {
-  setLimit(document.getElementById('lim5h'), '5-hour limit', usage?.five_hour, usage || {}, false);
+function updateLimits(usage, pace) {
+  setLimit(document.getElementById('lim5h'), '5-hour limit', usage?.five_hour, usage || {}, false, pace?.five);
+  setLimit(document.getElementById('limWeek'), 'Weekly limit', usage?.seven_day, usage || {}, true, pace?.week);
   document.getElementById('lim5h').title += ' Click to see which projects used it.';
   document.getElementById('limWeek').title += ' Click to see which projects used it.';
-  setLimit(document.getElementById('limWeek'), 'Weekly limit', usage?.seven_day, usage || {}, true);
 }
 
 function updateCounts() {
@@ -239,7 +310,8 @@ function demoSessions(buildings) {
     // Every 20 s: asks you something, works, maybe stuck on a permission prompt, works.
     // So the waiting alert and both marks can be tried in demo mode.
     demo2(pick('research', 1), Math.floor(now / 20_000) % 4, mk),
-    mk('demo3', pick('content', 0), 'idle', 'Writing a reply', 'Demo: drafts'),
+    // Works for 30 s, then finishes its turn (confetti), every minute.
+    mk('demo3', pick('content', 0), Math.floor(now / 30_000) % 2 === 0 ? 'working' : 'idle', 'Writing a reply', 'Demo: drafts'),
   ];
 }
 
@@ -266,6 +338,8 @@ function connect() {
   const es = new EventSource('/events');
   if (DEMO) {
     const inner = applyState;
+    // ?demo&dead=5h or ?demo&dead=week: show the "limit hit" scene.
+    const demoDead = new URLSearchParams(location.search).get('dead');
     const now = Math.floor(Date.now() / 1000);
     let raw = null;
     applyState = (state) => {
@@ -273,16 +347,24 @@ function connect() {
       inner({
         ...state,
         sessions: [...state.sessions, ...demoSessions(state.buildings)],
-        usage: state.usage || {
+        usage: demoDead ? {
+          five_hour: { used_percentage: demoDead === '5h' ? 100 : 71, resets_at: now + 95 * 60 },
+          seven_day: { used_percentage: demoDead === 'week' ? 100 : 64, resets_at: now + 2 * 86400 + 4 * 3600 },
+          updated_at: now - 60,
+        } : state.usage || {
           five_hour: { used_percentage: 62, resets_at: now + 2 * 3600 },
           seven_day: { used_percentage: 87, resets_at: now + 3 * 86400 },
           updated_at: now - 120,
         },
         spend: state.spend?.five?.projects.length ? state.spend : demoSpend(state.buildings, now),
+        pace: state.usage ? state.pace : {
+          five: { projected: 88, fullAt: null, rate: 13, method: 'recent' },
+          week: { projected: 118, fullAt: (now + 2 * 86400) * 1000, rate: 1.1, method: 'average' },
+        },
       });
     };
     // The server only sends when real sessions change, so re-run the demo on a timer.
-    setInterval(() => { if (raw) applyState(raw); }, 2000);
+    setInterval(() => { if (raw) applyState(raw); }, 1000);
   }
   es.onopen = () => { conn.textContent = 'live'; conn.className = 'conn conn--on'; };
   es.onerror = () => { conn.textContent = 'reconnecting…'; conn.className = 'conn conn--off'; };
@@ -335,16 +417,34 @@ function resize() {
 }
 
 let last = performance.now();
+let lastViewSave = 0;
+let lightAt0 = -Infinity;
+let light = { night: 0, warm: 0 };
+let sky = ['#8fd3ff', '#c9ecff'];
+
+// Twinkling stars in screen space; the village is drawn over them.
+const STARS = Array.from({ length: 90 }, (_, i) => ({ x: hash(`sx${i}`) % 1000 / 1000, y: hash(`sy${i}`) % 1000 / 1000, p: hash(`sp${i}`) % 628 / 100 }));
+function drawStars(now, night) {
+  for (const s of STARS) {
+    const a = night * (0.55 + 0.45 * Math.sin(now / 900 + s.p));
+    ctx.fillStyle = `rgba(255,255,240,${a.toFixed(2)})`;
+    const size = s.p > 5 ? 2.5 * dpr : 1.5 * dpr;
+    ctx.fillRect(s.x * canvas.width, s.y * canvas.height * 0.85, size, size);
+  }
+}
+
 function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
   step(dt, now);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
+  if (now - lightAt0 > 10_000) { lightAt0 = now; light = lightAt(currentHour(location.search)); sky = skyColors(light); }
   const g = ctx.createLinearGradient(0, 0, 0, canvas.height);
-  g.addColorStop(0, '#8fd3ff');
-  g.addColorStop(1, '#c9ecff');
+  g.addColorStop(0, sky[0]);
+  g.addColorStop(1, sky[1]);
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (light.night > 0.2) drawStars(now, light.night);
   cam.apply(ctx, dpr);
   const activePlots = new Set(latest.sessions.filter((s) => s.state !== 'idle').map((s) => s.place.id));
   const counts = { working: 0, waiting: 0, idle: 0 };
@@ -356,13 +456,20 @@ function frame(now) {
     cam.y += (camGoal.y - cam.y) * Math.min(1, dt * 5);
     if (Math.hypot(camGoal.x - cam.x, camGoal.y - cam.y) < 1) camGoal = null;
   }
+  bursts = bursts.filter((b) => now - b.start < BURST_MS);
+  for (const a of agents.values()) a.hop = 0;
+  for (const b of bursts) {
+    const a = agents.get(b.id);
+    if (a && b.kind === 'confetti') a.hop = Math.abs(Math.sin((now - b.start) / 140)) * 12 * (1 - (now - b.start) / BURST_MS);
+  }
   const trails = latest.sessions
     .filter((s) => s.state === 'waiting' && s.id !== you.sessionId)
     .map((s) => agents.get(`s:${s.id}`))
     .filter((a) => a && !a.leaving)
     .map((a) => ({ x: a.x, y: a.y - 6 }));
   drawScene(ctx, cam, map, list, activePlots, counts, selectedId, hoverId, now,
-    { you, bench: benchSpot(), trails, youFocus: selectedId === 'you' || hoverId === 'you', shares: spendShares() });
+    { you, bench: benchSpot(), trails, youFocus: selectedId === 'you' || hoverId === 'you', shares: spendShares(), light, dead, bursts });
+  if (fitted && now - lastViewSave > 1000) { lastViewSave = now; saveView(cam); }
   requestAnimationFrame(frame);
 }
 
@@ -505,6 +612,8 @@ function renderSpendCard(kind) {
   nodes.push(el('div', 'muted', sp
     ? `${sp.mode === 'window' ? 'This window, since' : `${k.last}, since`} ${since}${lim ? ` · limit ${Math.round(lim.used_percentage)}% used` : ''}`
     : 'Counting… (the first read of your transcripts takes a few seconds)'));
+  const pace = paceText(latest.pace?.[kind], k.withDate);
+  if (pace) nodes.push(el('p', latest.pace[kind].fullAt ? 'spend__pace spend__pace--warn' : 'spend__pace', pace));
   if (latest.spend?.partial) nodes.push(el('p', 'spend__partial', 'Still reading older transcripts, so these numbers will shift a little.'));
   if (sp && sp.projects.length) {
     const list = el('ol', 'spend');

@@ -1,6 +1,6 @@
 {
   "name": "clawd-village",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "A cartoony isometric village that shows your Claude Code sessions and subagents. Unofficial fan project.",
   "type": "module",
   "private": true,

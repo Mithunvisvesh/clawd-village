@@ -142,3 +142,37 @@ test('the time budget holds across many small files, and a line longer than a ch
   assert.equal(totals.get('E:\\b'), 10);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('a transcript rewritten in place is read again from the start', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cv-spend-'));
+  const now = Date.now();
+  const proj = path.join(dir, 'E--a');
+  fs.mkdirSync(proj, { recursive: true });
+  const f = path.join(proj, 's.jsonl');
+  fs.writeFileSync(f, reply('first', now - 2000, 'E:\\a', { output_tokens: 1 }) + '\n');
+  const t = new SpendTracker({ projectsDir: dir });
+  t.scan(now);
+  assert.equal(t.totals(now - WINDOW_MS, now).get('E:\\a'), 5);
+  // Same size, different content (ids are the same length), newer mtime.
+  fs.writeFileSync(f, reply('other', now - 1000, 'E:\\b', { output_tokens: 1 }) + '\n');
+  fs.utimesSync(f, new Date(), new Date(Date.now() + 5000));
+  t.scan(now);
+  const totals = t.totals(now - WINDOW_MS, now);
+  assert.equal(totals.get('E:\\a'), undefined);
+  assert.equal(totals.get('E:\\b'), 5);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('replies seen before the folder is known are counted once it is', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cv-spend-'));
+  const now = Date.now();
+  const proj = path.join(dir, 'E--a');
+  fs.mkdirSync(proj, { recursive: true });
+  const noCwd = JSON.parse(reply('early', now - 3000, 'E:\\a', { output_tokens: 1 }));
+  delete noCwd.cwd;
+  fs.writeFileSync(path.join(proj, 's.jsonl'), [JSON.stringify(noCwd), reply('later', now - 1000, 'E:\\a', { output_tokens: 1 })].join('\n') + '\n');
+  const t = new SpendTracker({ projectsDir: dir });
+  t.scan(now);
+  assert.equal(t.totals(now - WINDOW_MS, now).get('E:\\a'), 10);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

@@ -1,6 +1,8 @@
 // Camera and scene drawing: ground, then depth-sorted objects, then bubbles on top.
 import { toScreen, TOWN_HALL, DISTRICTS } from './layout.js';
-import { drawTile, drawTree, drawHouse, drawTent, drawTownHall, drawLabel, shade } from './art/buildings.js';
+import { drawTile, drawTree, drawHouse, drawTent, drawTownHall, drawLabel, shade, drawHouseLights, drawTentLight } from './art/buildings.js';
+import { worldTints } from './daylight.js';
+import { drawConfetti, drawSkeleton, drawGhost, drawTombstone } from './art/fun.js';
 import { drawClawd, drawThought, drawMood, clawdSize, MAIN_PX, SUB_PX } from './art/clawd.js';
 import { drawVillager, drawYouTag, drawBench, drawTrail, villagerSize } from './art/villager.js';
 
@@ -79,6 +81,8 @@ export function drawScene(ctx, cam, map, agents, activePlots, counts, selectedId
   const hall = townHallScreen();
   objs.push({ y: hall.y, draw: () => drawTownHall(ctx, hall.x, hall.y, { counts, t }) });
   const labels = [];
+  const lights = [];
+  const light = extra.light || { night: 0, warm: 0 };
   for (const plot of map.plots) {
     const p = plotScreen(plot);
     if (!visible(cam, p.x, p.y)) continue;
@@ -86,6 +90,12 @@ export function drawScene(ctx, cam, map, agents, activePlots, counts, selectedId
     const active = activePlots.has(plot.id);
     if (plot.kind === 'tent') objs.push({ y: p.y, draw: () => drawTent(ctx, p.x, p.y, { roof: d.roof, active, t }) });
     else objs.push({ y: p.y, draw: () => drawHouse(ctx, p.x, p.y, { roof: d.roof, wall: d.wall, active, dim: !active, t }) });
+    if (light.night > 0.15) {
+      const alpha = Math.min(1, (light.night - 0.15) / 0.5);
+      lights.push(plot.kind === 'tent'
+        ? () => drawTentLight(ctx, p.x, p.y, { active, alpha })
+        : () => drawHouseLights(ctx, p.x, p.y, { active, alpha }));
+    }
     const share = (extra.shares && extra.shares.get(plot.id)) || 0;
     if (active || cam.zoom >= 1.1 || share >= 0.05) {
       let name = plot.building.length > 22 ? plot.building.slice(0, 21) + '…' : plot.building;
@@ -107,12 +117,35 @@ export function drawScene(ctx, cam, map, agents, activePlots, counts, selectedId
   // Buildings and trees first, then names, then Clawds, so Clawds are never hidden.
   objs.sort((a, b) => a.y - b.y);
   for (const o of objs) o.draw();
+  // Dusk and night: tint the village, then light the windows on top.
+  const tints = worldTints(light);
+  if (tints.length) {
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    for (const { rgb, alpha } of tints) {
+      ctx.fillStyle = `rgba(${rgb.join(',')},${alpha})`;
+      ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    }
+    ctx.restore();
+  }
+  for (const l of lights) l();
   for (const l of labels) l();
   // Dotted trails from you to sessions waiting for you, under the characters.
   if (you && you.x !== null) for (const to of trails) drawTrail(ctx, { x: you.x, y: you.y - 4 }, to, t);
   objs.length = 0;
+  const { dead = null, bursts = [] } = extra;
+  if (dead) {
+    // A limit ran out: everyone keels over, and a tombstone says when they're back.
+    objs.push({ y: hall.y + 70, draw: () => drawTombstone(ctx, hall.x + 120, hall.y + 70, { lines: dead.lines, t }) });
+  }
   for (const a of agents) {
-    objs.push({ y: a.y + 1, draw: scaled(a, () => drawClawd(ctx, a.x, a.y, {
+    if (dead) {
+      objs.push({ y: a.y + 1, draw: scaled(a, () => drawSkeleton(ctx, a.x, a.y, {
+        px: a.kind === 'main' ? MAIN_PX : SUB_PX, t, seed: a.seed, alpha: a.alpha,
+      })) });
+      continue;
+    }
+    objs.push({ y: a.y + 1, draw: scaled(a, () => drawClawd(ctx, a.x, a.y - (a.hop || 0), {
       px: a.kind === 'main' ? MAIN_PX : SUB_PX,
       t,
       walking: a.walking,
@@ -152,6 +185,10 @@ export function drawScene(ctx, cam, map, agents, activePlots, counts, selectedId
     const px = a.kind === 'main' ? MAIN_PX : SUB_PX;
     const head = a.y - clawdSize(px).h - 4;
     const focus = a.id === selectedId || a.id === hoverId;
+    if (dead) {
+      if (a.kind === 'main') scaled(a, () => drawGhost(ctx, a.x, a.y - 8 * px, t, a.seed))();
+      continue;
+    }
     scaled(a, () => {
       drawMood(ctx, a.x, head, a.data.state, t, a.seed, a.data.waitKind);
       const show = a.kind === 'main' || speaking.has(a.id) || focus;
@@ -160,6 +197,13 @@ export function drawScene(ctx, cam, map, agents, activePlots, counts, selectedId
           a.data.bubble, { alpha: a.alpha, small: a.kind === 'sub' });
       }
     })();
+  }
+  // Confetti for a finished turn, gold sparkles when the Clawds come back to life.
+  for (const b of bursts) {
+    const a = agents.find((x) => x.id === b.id);
+    if (!a) continue;
+    const px = a.kind === 'main' ? MAIN_PX : SUB_PX;
+    scaled(a, () => drawConfetti(ctx, a.x, a.y - clawdSize(px).h, t - b.start, a.seed, b.kind))();
   }
   if (you && you.x !== null) {
     const sitDrop = you.pose === 'sit' ? 8 : 0;

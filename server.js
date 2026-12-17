@@ -12,6 +12,7 @@ import { placeFor, listVillageBuildings } from './lib/places.js';
 import { readUsageFile, normalizeUsage } from './lib/usage.js';
 import { UsagePoller, mergeUsage } from './lib/usage-api.js';
 import { SpendTracker, windowFor, summarize } from './lib/spend.js';
+import { addSample, forecast } from './lib/forecast.js';
 
 const PORT = Number(process.env.CLAWD_VILLAGE_PORT || 4321);
 const HOST = '127.0.0.1';
@@ -34,6 +35,10 @@ const USE_API = process.env.CLAWD_VILLAGE_USAGE_API !== '0';
 const poller = USE_API ? new UsagePoller({ claudeDir: CLAUDE_DIR }) : null;
 const spendTracker = new SpendTracker({ projectsDir: PROJECTS_DIR });
 let spend = null;
+let usageSamples = []; // recent usage readings, for the limit forecast
+// The page shows only projected %, fullAt and method. The rate drifts every few
+// seconds, so leaving it out keeps the snapshot (and SSE) quiet until the answer changes.
+const slimPace = (f) => f && { projected: f.projected, fullAt: f.fullAt, method: f.method, hit: f.hit || undefined };
 let spendAt = 0;
 let buildings = [];
 let buildingsAt = 0;
@@ -51,6 +56,11 @@ function refresh() {
   const byId = new Map(buildings.map((b) => [b.id, b]));
   for (const s of sessions) if (!byId.has(s.place.id)) byId.set(s.place.id, s.place);
   const usage = normalizeUsage(mergeUsage(poller?.latest, readUsageFile(CLAUDE_DIR)));
+  usageSamples = addSample(usageSamples, usage, now);
+  const pace = {
+    five: slimPace(forecast('five_hour', usage?.five_hour, usageSamples, now)),
+    week: slimPace(forecast('seven_day', usage?.seven_day, usageSamples, now)),
+  };
   // Per-project use: every 15 s once caught up; while still reading a week of
   // transcripts, a little every second (150 ms budget) so the server stays responsive.
   if (spendTracker.catchingUp || now - spendAt > 15_000) {
@@ -67,7 +77,7 @@ function refresh() {
       console.error('spend scan failed:', err.message);
     }
   }
-  const next = { buildings: [...byId.values()], sessions, usage, spend };
+  const next = { buildings: [...byId.values()], sessions, usage, spend, pace };
   const json = JSON.stringify(next);
   if (json !== snapshotJson) {
     snapshot = next;
