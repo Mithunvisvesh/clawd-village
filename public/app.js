@@ -201,6 +201,7 @@ function setLimit(el, name, w, usage, long) {
 function updateLimits(usage) {
   setLimit(document.getElementById('lim5h'), '5-hour limit', usage?.five_hour, usage || {}, false);
   document.getElementById('lim5h').title += ' Click to see which projects used it.';
+  document.getElementById('limWeek').title += ' Click to see which projects used it.';
   setLimit(document.getElementById('limWeek'), 'Weekly limit', usage?.seven_day, usage || {}, true);
 }
 
@@ -245,12 +246,13 @@ function demoSessions(buildings) {
 
 function demoSpend(buildings, nowSec) {
   const pick = (district, i) => buildings.filter((b) => b.district === district)[i];
-  const rows = [[pick('coding', 3), 0.48], [pick('research', 1), 0.31], [pick('content', 0), 0.14], [pick('coding', 0), 0.07]];
+  const list = (rows) => rows.filter(([b]) => b).map(([b, share]) => ({ id: b.id, building: b.building, district: b.district, share }));
   return {
-    from: (nowSec - 3 * 3600) * 1000,
-    mode: 'window',
-    total: 0,
-    projects: rows.filter(([b]) => b).map(([b, share]) => ({ id: b.id, building: b.building, district: b.district, share })),
+    five: { from: (nowSec - 3 * 3600) * 1000, mode: 'window', total: 0,
+      projects: list([[pick('coding', 3), 0.48], [pick('research', 1), 0.31], [pick('content', 0), 0.14], [pick('coding', 0), 0.07]]) },
+    week: { from: (nowSec - 4 * 86400) * 1000, mode: 'window', total: 0,
+      projects: list([[pick('research', 1), 0.36], [pick('coding', 3), 0.27], [pick('coding', 1), 0.18], [pick('content', 0), 0.12], [pick('research', 0), 0.07]]) },
+    partial: false,
   };
 }
 
@@ -270,7 +272,7 @@ function connect() {
           seven_day: { used_percentage: 87, resets_at: now + 3 * 86400 },
           updated_at: now - 120,
         },
-        spend: state.spend?.projects.length ? state.spend : demoSpend(state.buildings, now),
+        spend: state.spend?.five?.projects.length ? state.spend : demoSpend(state.buildings, now),
       });
     };
     // The server only sends when real sessions change, so re-run the demo on a timer.
@@ -453,9 +455,15 @@ function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-// ---------- where your 5 hours went ----------
-function spendShares() {
-  return new Map((latest.spend?.projects || []).map((p) => [p.id, p.share]));
+// ---------- where your 5 hours / your week went ----------
+const SPEND_KINDS = {
+  five: { title: 'Where your 5 hours went', usageKey: 'five_hour', last: 'Last 5 hours', withDate: false },
+  week: { title: 'Where your week went', usageKey: 'seven_day', last: 'Last 7 days', withDate: true },
+};
+
+// House labels show the 5-hour share.
+function spendShares(kind = 'five') {
+  return new Map((latest.spend?.[kind]?.projects || []).map((p) => [p.id, p.share]));
 }
 
 function el(tag, cls, text) {
@@ -466,17 +474,22 @@ function el(tag, cls, text) {
 }
 
 // Built with DOM calls (not innerHTML) so the bar widths can be set as styles under the CSP.
-function renderSpendCard() {
-  const sp = latest.spend;
+function renderSpendCard(kind) {
+  const k = SPEND_KINDS[kind];
+  const sp = latest.spend?.[kind];
   const close = el('button', 'close', '×');
   close.id = 'cardClose';
   close.title = 'Close';
-  const nodes = [close, el('h3', '', 'Where your 5 hours went')];
-  const since = sp ? new Date(sp.from).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
-  const fiveH = latest.usage?.five_hour;
+  const nodes = [close, el('h3', '', k.title)];
+  const d = sp ? new Date(sp.from) : null;
+  const since = d ? (k.withDate
+    ? d.toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
+    : d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })) : '';
+  const lim = latest.usage?.[k.usageKey];
   nodes.push(el('div', 'muted', sp
-    ? `${sp.mode === 'window' ? 'This window, since' : 'Last 5 hours, since'} ${since}${fiveH ? ` · limit ${Math.round(fiveH.used_percentage)}% used` : ''}`
+    ? `${sp.mode === 'window' ? 'This window, since' : `${k.last}, since`} ${since}${lim ? ` · limit ${Math.round(lim.used_percentage)}% used` : ''}`
     : 'Counting… (the first read of your transcripts takes a few seconds)'));
+  if (latest.spend?.partial) nodes.push(el('p', 'spend__partial', 'Still reading older transcripts, so these numbers will shift a little.'));
   if (sp && sp.projects.length) {
     const list = el('ol', 'spend');
     for (const p of sp.projects) {
@@ -503,13 +516,15 @@ function renderSpendCard() {
   close.onclick = () => { selectedId = null; renderCard(); };
 }
 
-const lim5h = document.getElementById('lim5h');
-const openSpend = () => { selectedId = selectedId === 'spend' ? null : 'spend'; renderCard(); };
-lim5h.addEventListener('click', openSpend);
-lim5h.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openSpend(); } });
+for (const [id, kind] of [['lim5h', 'five'], ['limWeek', 'week']]) {
+  const bar = document.getElementById(id);
+  const open = () => { selectedId = selectedId === `spend:${kind}` ? null : `spend:${kind}`; renderCard(); };
+  bar.addEventListener('click', open);
+  bar.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
+}
 
 function renderCard() {
-  if (selectedId === 'spend') return renderSpendCard();
+  if (selectedId === 'spend:five' || selectedId === 'spend:week') return renderSpendCard(selectedId.slice(6));
   if (selectedId === 'you') {
     card.innerHTML = youCardHtml();
     card.hidden = false;
@@ -523,10 +538,13 @@ function renderCard() {
   let html = '<button class="close" id="cardClose" title="Close">×</button>';
   if (a.kind === 'main') {
     const subs = (d.subagents || []).map((s) => `<li><b>${esc(s.type)}</b>: ${esc(s.bubble)}</li>`).join('');
-    const share = spendShares().get(d.place.id);
+    const share = spendShares('five').get(d.place.id);
+    const weekShare = spendShares('week').get(d.place.id);
+    const pct = (x) => `<b>${Math.round(x * 100)}%</b>`;
+    const parts = [share && `${pct(share)} of the 5-hour window`, weekShare && `${pct(weekShare)} of the week`].filter(Boolean);
     html += `<h3>${esc(d.title || 'Untitled session')}</h3>
       <div class="muted">${esc(d.place.building)} · ${esc(d.place.district)}</div>
-      ${share ? `<p>This project: <b>${Math.round(share * 100)}%</b> of your Claude Code use in the 5-hour window <span class="muted">(click the 5h bar for all)</span></p>` : ''}
+      ${parts.length ? `<p>This project's Claude Code use: ${parts.join(', ')} <span class="muted">(click a limit bar for all)</span></p>` : ''}
       <p>State: <span class="state state--${esc(d.state)}">${esc(d.state)}</span></p>
       <div><b>Recent actions</b> (newest first)</div><ol>${actions}</ol>
       ${subs ? `<div><b>Helpers</b></div><ul>${subs}</ul>` : ''}

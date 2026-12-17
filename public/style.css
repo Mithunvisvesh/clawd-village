@@ -179,6 +179,7 @@ body {
 .spend__bar i { display: block; height: 100%; background: linear-gradient(90deg, #f0a820, #d9534f); border-radius: 5px; }
 .spend__pct { text-align: right; }
 .spend__note { font-size: 11px; line-height: 1.35; }
+.spend__partial { font-size: 12px; color: #a06a00; margin: 6px 0 0; }
 
 /* Bell: grey when off, gold when on. */
 .btn--alert {

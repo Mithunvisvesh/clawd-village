@@ -51,12 +51,18 @@ function refresh() {
   const byId = new Map(buildings.map((b) => [b.id, b]));
   for (const s of sessions) if (!byId.has(s.place.id)) byId.set(s.place.id, s.place);
   const usage = normalizeUsage(mergeUsage(poller?.latest, readUsageFile(CLAUDE_DIR)));
-  if (now - spendAt > 15_000) { // heavier than the live scan, so less often
+  // Per-project use: every 15 s once caught up; while still reading a week of
+  // transcripts, a little every second (150 ms budget) so the server stays responsive.
+  if (spendTracker.catchingUp || now - spendAt > 15_000) {
     spendAt = now;
     try {
-      spendTracker.scan(now);
-      const win = windowFor(usage, now);
-      spend = { from: win.from, mode: win.mode, ...summarize(spendTracker.totals(win.from, win.to), (cwd) => placeFor(cwd, VILLAGES_ROOT)) };
+      spendTracker.scan(now, 150);
+      const place = (cwd) => placeFor(cwd, VILLAGES_ROOT);
+      const report = (key) => {
+        const win = windowFor(usage, now, key);
+        return { from: win.from, mode: win.mode, ...summarize(spendTracker.totals(win.from, win.to), place) };
+      };
+      spend = { five: report('five_hour'), week: report('seven_day'), partial: spendTracker.catchingUp };
     } catch (err) {
       console.error('spend scan failed:', err.message);
     }

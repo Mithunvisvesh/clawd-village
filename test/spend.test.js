@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { weightOf, modelFactor, replyOf, SpendTracker, windowFor, summarize, WINDOW_MS } from '../lib/spend.js';
+import { weightOf, modelFactor, replyOf, SpendTracker, windowFor, summarize, WINDOW_MS, WEEK_MS } from '../lib/spend.js';
 
 const reply = (id, ts, cwd, usage, model = 'claude-opus-5-5', block = 'text') => JSON.stringify({
   type: 'assistant', cwd, timestamp: new Date(ts).toISOString(),
@@ -83,8 +83,8 @@ test('window: the plan window when its reset is known, else the last 5 hours', (
   const now = 10 * WINDOW_MS;
   const reset = now / 1000 + 3600;
   assert.deepEqual(windowFor({ five_hour: { resets_at: reset } }, now), { from: reset * 1000 - WINDOW_MS, to: now, mode: 'window' });
-  assert.equal(windowFor(null, now).mode, 'last5h');
-  assert.equal(windowFor({ five_hour: { resets_at: now / 1000 - 10 } }, now).mode, 'last5h');
+  assert.equal(windowFor(null, now).mode, 'last');
+  assert.equal(windowFor({ five_hour: { resets_at: now / 1000 - 10 } }, now).mode, 'last');
 });
 
 test('summarize groups folders by building and sorts by share', () => {
@@ -93,4 +93,52 @@ test('summarize groups folders by building and sorts by share', () => {
   const s = summarize(byCwd, place);
   assert.deepEqual(s.projects.map((p) => [p.id, p.share]), [['c/one', 0.6], ['o/y', 0.4]]);
   assert.equal(summarize(new Map(), place).projects.length, 0);
+});
+
+test('weekly window uses the seven_day reset', () => {
+  const now = 100 * WEEK_MS;
+  const reset = now / 1000 + 86400;
+  assert.deepEqual(windowFor({ seven_day: { resets_at: reset } }, now, 'seven_day'), { from: reset * 1000 - WEEK_MS, to: now, mode: 'window' });
+  const last = windowFor(null, now, 'seven_day');
+  assert.equal(last.mode, 'last');
+  assert.ok(now - last.from >= WEEK_MS && now - last.from < WEEK_MS + 60_000);
+});
+
+test('chunked reading: a small budget catches up over several scans with the same result', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cv-spend-'));
+  const now = Date.now();
+  const proj = path.join(dir, 'E--a');
+  fs.mkdirSync(proj, { recursive: true });
+  const lines = [];
+  for (let i = 0; i < 400; i++) lines.push(reply(`m${i}`, now - 3 * 86_400_000 + i * 1000, `E:\\p${i % 3}`, { output_tokens: 1 }));
+  fs.writeFileSync(path.join(proj, 's.jsonl'), lines.join('\n') + '\n');
+  const t = new SpendTracker({ projectsDir: dir, chunkBytes: 1000 });
+  assert.equal(t.catchingUp, true);
+  let scans = 0;
+  while (!t.scan(now, 0)) scans++;
+  assert.ok(scans > 5, `expected several scans, got ${scans}`);
+  assert.equal(t.catchingUp, false);
+  const week = t.totals(now - WEEK_MS, now);
+  assert.equal([...week.values()].reduce((a, b) => a + b, 0), 400 * 5);
+  assert.equal(t.totals(now - WINDOW_MS, now).size, 0); // all 3 days old: none in the 5-hour window
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('the time budget holds across many small files, and a line longer than a chunk still parses', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cv-spend-'));
+  const now = Date.now();
+  const proj = path.join(dir, 'E--a');
+  fs.mkdirSync(proj, { recursive: true });
+  for (let i = 0; i < 12; i++) fs.writeFileSync(path.join(proj, `s${i}.jsonl`), reply(`m${i}`, now - 1000, 'E:\\a', { output_tokens: 1 }) + '\n');
+  const long = JSON.stringify({ type: 'assistant', cwd: 'E:\\b', timestamp: new Date(now - 500).toISOString(),
+    message: { id: 'big', model: 'opus', content: [{ type: 'text', text: 'x'.repeat(5000) }], usage: { output_tokens: 2 } } });
+  fs.writeFileSync(path.join(proj, 'long.jsonl'), long + '\n');
+  const t = new SpendTracker({ projectsDir: dir, chunkBytes: 1024 });
+  let scans = 1;
+  while (!t.scan(now, 0)) scans++; // budget 0: one chunk per scan
+  assert.ok(scans >= 12, `budget ignored: caught up in ${scans} scans`);
+  const totals = t.totals(now - WINDOW_MS, now);
+  assert.equal(totals.get('E:\\a'), 12 * 5);
+  assert.equal(totals.get('E:\\b'), 10);
+  fs.rmSync(dir, { recursive: true, force: true });
 });
